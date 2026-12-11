@@ -56,18 +56,50 @@ def tree_signature(node):
     return node.tag, tuple(sorted(node.attrib.items())), text, tuple(map(tree_signature, node))
 
 
-def placed_elements(path):
+def parse_fields(options):
+    fields = {}
+    for option in options:
+        key, separator, value = option.partition('=')
+        if (not separator or not key.strip() or key != key.strip() or ':' in key
+                or not value.strip() or option.splitlines() != [option]):
+            raise ValueError(f'Use a single-line FIELD=VALUE for a blank template field: {option!r}.')
+        if key in fields:
+            raise ValueError(f'Duplicate template field: {key!r}.')
+        fields[key] = value
+    return fields
+
+
+def placed_elements(path, fields=None):
     elements = []
+    filled = set()
     for item in ET.parse(path).findall('./visualElements/visualElement'):
         position = item.find('pos')
+        kind = item.findtext('elementName')
+        filled_note = False
+        if fields and kind == 'Text':
+            note = item.find("elementAttributes/entry[string='Description']/string[2]")
+            if note is not None and note.text:
+                lines = note.text.split('\n')
+                for index, line in enumerate(lines):
+                    field = line.strip()
+                    if field.endswith(':') and field[:-1] in fields:
+                        key = field[:-1]
+                        lines[index] = line + (' ' if line.endswith(':') else '') + fields[key]
+                        filled.add(key)
+                        filled_note = True
+                note.text = '\n'.join(lines)
         attributes = {entry[0].text: tree_signature(entry[1])
                       for entry in item.findall('elementAttributes/entry') if len(entry) == 2}
         elements.append({
-            'kind': item.findtext('elementName'),
+            'kind': kind,
+            'filled_note': filled_note,
             'position': (int(position.get('x')), int(position.get('y'))),
             'label': item.findtext("elementAttributes/entry[string='Label']/string[2]") or '',
             'attributes': attributes,
         })
+    missing = set(fields or {}) - filled
+    if missing:
+        raise ValueError(f'No blank Text field in the starter for: {", ".join(sorted(missing))}.')
     return elements
 
 
@@ -94,6 +126,7 @@ def component_name(index, part):
 def compare_elements(before, after, allowed):
     mapped = {}
     used = set()
+    note_matches = {}
     for index, original in enumerate(before):
         def unchanged(candidate):
             return (candidate['kind'] == original['kind'] and candidate['label'] == original['label']
@@ -102,6 +135,11 @@ def compare_elements(before, after, allowed):
 
         possible = [j for j, part in enumerate(after) if j not in used and unchanged(part)]
         same_place = [j for j in possible if after[j]['position'] == original['position']]
+        if original['kind'] == 'Text':
+            # Text has no pins. Copies may move or share an attribute exception, but each
+            # original must still be accounted for by a distinct candidate.
+            note_matches[index] = same_place + [j for j in possible if j not in same_place]
+            continue
         matches = same_place or possible
         if len(matches) != 1:
             name = component_name(index, original)
@@ -109,12 +147,40 @@ def compare_elements(before, after, allowed):
                              'Check its type, label or protected attributes.')
         mapped[index] = matches[0]
         used.add(matches[0])
+
+    owners = {}
+
+    def assign_note(index, visited):
+        for candidate in note_matches[index]:
+            if candidate not in owners:
+                owners[candidate] = index
+                return True
+        for candidate in note_matches[index]:
+            if candidate not in visited:
+                visited.add(candidate)
+                if assign_note(owners[candidate], visited):
+                    owners[candidate] = index
+                    return True
+        return False
+
+    for index in sorted(note_matches, key=lambda i: len(note_matches[i])):
+        if not assign_note(index, set()):
+            name = component_name(index, before[index])
+            raise ValueError(f'Template component {name}: missing a distinct Text note matching its label '
+                             'and protected attributes. Check the note count, field values and surrounding text.')
+    mapped.update((index, candidate) for candidate, index in owners.items())
     return mapped
 
 
-def guard_template(original, candidate, old_snapshot, new_snapshot, allow_attributes, protect_startup=None):
-    before, after = placed_elements(original), placed_elements(candidate)
-    mapped = compare_elements(before, after, allowances(before, allow_attributes))
+def guard_template(original, candidate, old_snapshot, new_snapshot, allow_attributes, protect_startup=None,
+                   fill_fields=()):
+    before = placed_elements(original, parse_fields(fill_fields))
+    after = placed_elements(candidate)
+    allowed = allowances(before, allow_attributes)
+    for index, part in enumerate(before):
+        if part['filled_note'] and 'Description' in allowed[index]:
+            raise ValueError(f'Cannot exempt Description on a note with protected field values (#{index}).')
+    mapped = compare_elements(before, after, allowed)
     old_native, new_native = old_snapshot['elements'], new_snapshot['elements']
     if len(old_native) != len(before) or len(new_native) != len(after):
         raise ValueError('Could not align Digital snapshots with their template component lists.')

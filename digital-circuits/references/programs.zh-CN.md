@@ -23,6 +23,7 @@ python digital_project.py verify main.dig --jar Digital.jar --assembly suite.jso
 
 ```text
 python digital_project.py template-check starter/main.dig project/main.dig --jar Digital.jar
+python digital_project.py template-check starter/ram.dig project/ram.dig --jar Digital.jar --fill-field "Name=Sample User" --fill-field "ID=42"
 python digital_project.py template-check starter/main.dig project/main.dig --jar Digital.jar --allow-attribute Program.lastDataFile
 python digital_project.py template-check starter/main.dig project/main.dig --jar Digital.jar --protect-startup firmware
 python digital_project.py package project/main.dig --jar Digital.jar --out build-42.zip --startup-test boot.json
@@ -30,6 +31,8 @@ python digital_project.py check-submission build-42.zip --contract submission.js
 ```
 
 对每张受保护的电路图分别检查，并保留原始图及依赖作为基准。检查覆盖元件类型、标签、保护属性、引脚、直接引用的子电路接口和已有电气连接。允许增加元件或从已有网络分支。属性例外使用唯一元件标签，或从 0 开始的 `#INDEX.ATTRIBUTE`。ZIP 合同用 `required` 和 `allowed` 指定精确的必需和可选路径，用可选的 `archive_pattern` 匹配整个压缩包文件名。完成打包后，解压到新目录并重新运行功能测试。
+
+`--fill-field FIELD=VALUE` 核对原模板 Text 标注中每一处同名的空白 `FIELD:` 行。保留原有缩进和冒号后的空格，紧跟冒号的值前补一个空格。允许移动整段标注，填写值和其余原文须逐字一致。MCP 中向 `template_check.fill_fields` 传入形如 `["ID=42"]` 的列表。
 
 `--protect-startup settings` 核对该图的预加载开关、字节序和启动文件引用。`firmware` 还会核对原工程实际引用的外部程序及 ROM 数据的解析路径和 SHA-256。对照用的原工程应保留自己的固件副本。
 

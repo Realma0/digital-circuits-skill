@@ -46,6 +46,8 @@ python scripts/digital_project.py verify main.dig --svg drawing.svg --svg-report
 
 This option uses Node, a resolvable `playwright` package and Chromium. Install with `npm install --no-save playwright` in a directory on the script's Node module search path, then `npx playwright install chromium`. Alternatively set `NODE_PATH` to a module directory. Select an installed Edge with `DIGITAL_BROWSER_CHANNEL=msedge`. The report locates clipped labels, labels covering pins, wires crossing text or closed symbol outlines, and distinct top-level ports rendered with identical text and subscript styling. Findings return nonzero and preserve the report. Use native verification for electrical connectivity.
 
+For moved Text annotations, the report identifies both strings and a location when rendered characters overlap another note or component label. Use the drawing to confirm that each note refers to the intended terminal or group of terminals.
+
 ## Reuse successful sheet tests
 
 ```json

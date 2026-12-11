@@ -12,6 +12,8 @@ import de.neemann.digital.draw.model.Net;
 import de.neemann.digital.draw.model.NetList;
 import de.neemann.digital.draw.shapes.ShapeFactory;
 import java.io.File;
+import java.nio.file.Files;
+import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.IdentityHashMap;
 import java.util.LinkedHashMap;
@@ -136,10 +138,33 @@ public final class ProjectModel {
         }
     }
 
+    private static void preflightSheets(Path root) throws Exception {
+        List<Path> sheets;
+        try (var files = Files.walk(root)) {
+            sheets = files.filter(Files::isRegularFile)
+                    .filter(file -> file.toString().toLowerCase(java.util.Locale.ROOT).endsWith(".dig"))
+                    .sorted().collect(java.util.stream.Collectors.toList());
+        }
+        List<String> failures = new ArrayList<>();
+        for (Path sheet : sheets) {
+            try {
+                preflight(sheet.toString());
+            } catch (Exception error) {
+                failures.add(root.relativize(sheet) + ": " + error);
+            }
+        }
+        if (!failures.isEmpty())
+            throw new IllegalArgumentException("Standalone preflight failed for " + failures.size()
+                    + " of " + sheets.size() + " sheets:\n" + String.join("\n", failures));
+        System.out.println("Standalone preflight passed for " + sheets.size() + " packaged sheet(s).");
+    }
+
     public static void main(String[] args) {
         try {
             if (args[0].equals("catalog"))
                 catalog(args[1], new File(args[2]), args[3]);
+            else if (args[0].equals("preflight-sheets"))
+                preflightSheets(Path.of(args[1]).toAbsolutePath());
             else
                 preflight(args[1]);
         } catch (Exception error) {

@@ -41,6 +41,13 @@ function inspectDrawing({ sheet, elements }) {
         return point.x > left+margin && point.x < right-margin
             && point.y > top+margin && point.y < bottom-margin;
     }
+    function characters(label) {
+        // Digital uses character spans for subscripts. Spaces between words remain usable gaps.
+        label.characters ??= Array.from({length: label.node.getNumberOfChars()}, (_, index) =>
+            /\s/.test(label.label[index] || '') ? null : bounds(label.node, label.node.getExtentOfChar(index)))
+            .filter(Boolean);
+        return label.characters;
+    }
     const issues = [];
     const texts = [...layer.querySelectorAll('text')].filter(n => n.textContent.trim());
     const portDisplays = new Map();
@@ -52,7 +59,8 @@ function inspectDrawing({ sheet, elements }) {
         const group = node.closest('g');
         const pin = componentPin(group);
         const component = pin?.owner || group.querySelector('text')?.textContent || 'symbol';
-        labels.push({node, label, component, box});
+        const note = group !== layer && [...group.children].every(child => child.localName === 'text');
+        labels.push({node, label, component, box, group, note});
         if (x1 < view.x-0.5 || y1 < view.y-0.5 || x2 > view.x+view.width+0.5 || y2 > view.y+view.height+0.5)
             issues.push({kind: 'clipped-label', component, label, at: [x1,y1], bounds: box});
         for (const pin of pins) {
@@ -72,6 +80,19 @@ function inspectDrawing({ sheet, elements }) {
             }
         }
     }
+    for (const [index, a] of labels.entries()) {
+        if (!a.note) continue;
+        for (const [other, b] of labels.entries()) {
+            if ((b.note && other >= index) || a.group === b.group || !intersects(a.box, b.box)) continue;
+            // Require substantial contact in both axes so adjacent lines and touching edges pass.
+            const contact = characters(a).find(left => characters(b).some(right =>
+                Math.min(left[2], right[2]) - Math.max(left[0], right[0]) > 2 &&
+                Math.min(left[3], right[3]) - Math.max(left[1], right[1]) >
+                    Math.min(left[3] - left[1], right[3] - right[1]) / 4));
+            if (contact) issues.push({kind: 'overlapping-annotation', component: a.component, label: a.label,
+                otherComponent: b.component, otherLabel: b.label, at: contact.slice(0, 2)});
+        }
+    }
     const bodies = [];
     for (const shape of layer.querySelectorAll('g path, g circle, g rect, g polygon, g ellipse')) {
         if (shape.parentElement === layer || shape.getAttribute('stroke') !== '#000000') continue;
@@ -86,12 +107,6 @@ function inspectDrawing({ sheet, elements }) {
         const possible = bodies.filter(body => intersects(box, body.box));
         const nearbyLabels = labels.filter(label => intersects(box, label.box));
         if (!possible.length && !nearbyLabels.length) continue;
-        for (const label of nearbyLabels) {
-            // Limit intersection tests to character boxes. Space between words is often a routing gap.
-            label.characters ??= Array.from({length: label.node.getNumberOfChars()}, (_, index) =>
-                /\s/.test(label.label[index] || '') ? null : bounds(label.node, label.node.getExtentOfChar(index)))
-                .filter(Boolean);
-        }
         const seen = new Set();
         const reportedLabels = new Set();
         const lastContact = new Map();
@@ -107,7 +122,7 @@ function inspectDrawing({ sheet, elements }) {
             }
             for (const label of nearbyLabels) {
                 if (reportedLabels.has(label) || !inside(p, label.box, 1)
-                    || !label.characters.some(box => inside(p, box, 1))) continue;
+                    || !characters(label).some(box => inside(p, box, 1))) continue;
                 if (lastContact.get(label) === d-2) {
                     reportedLabels.add(label);
                     issues.push({kind: 'wire-through-label', component: label.component,

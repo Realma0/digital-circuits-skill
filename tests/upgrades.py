@@ -170,6 +170,18 @@ def visual(root, run, circuit='gold/detector.dig'):
     path('M -150,-150 L -50,-150')
     path('M -100,-200 L -100,-100')
     assert not review('crossing')
+    # Identical baselines are readable side by side. Moving the second note covers the first.
+    x, y = elements[0]['pins'][0]['pos']
+    for offset, label in [(0, 'Clock input'), (160, 'Data input')]:
+        group = ET.SubElement(layer, ns+'g')
+        note = ET.SubElement(group, ns+'text', {'x': str(x + offset), 'y': str(y - 50), 'font-size': '20'})
+        note.text = label
+    note.set('x', str(x + 4))
+    overlaps = [issue for issue in review('overlap') if issue['kind'] == 'overlapping-annotation']
+    assert any({issue['label'], issue['otherLabel']} == {'Clock input', 'Data input'} for issue in overlaps), overlaps
+    note.set('x', str(x + 160))
+    assert not any(issue['kind'] == 'overlapping-annotation' and
+                   {issue['label'], issue['otherLabel']} == {'Clock input', 'Data input'} for issue in review('spaced'))
     labels = list(layer.iter(ns+'text'))
     labels[0].set('x', '-2000')
     x, y = elements[0]['pins'][0]['pos']

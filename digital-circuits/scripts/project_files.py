@@ -102,7 +102,7 @@ def require_assets(snapshot):
                                    for use in snapshot['unresolved_assets']))
 
 
-def archive_project(main, output, snapshot, includes, inspect, test_startup=None):
+def archive_project(main, output, snapshot, includes, inspect, test_startup=None, preflight_sheets=None):
     root = main.parent
     require_assets(snapshot)
     files = {key: item['sha256'] for group in ('dependencies', 'assets') for key, item in snapshot[group].items()}
@@ -139,6 +139,8 @@ def archive_project(main, output, snapshot, includes, inspect, test_startup=None
         for group in ('dependencies', 'assets', 'library_dependencies'):
             if reopened[group] != snapshot[group]:
                 raise ValueError(f'Resolved {group} changed after extraction. Check for shadowed filenames.')
+        if preflight_sheets is not None:
+            preflight_sheets(extracted)
         if test_startup is not None:
             test_startup(extracted/main.name)
             print('Startup scenario passed on the clean extraction using packaged firmware.')

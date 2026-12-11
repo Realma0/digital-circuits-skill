@@ -164,7 +164,8 @@ def package(args):
 
     archive_project(main, output, {'sha256': before, **snapshot}, args.include,
                     lambda circuit: inspect_native(args, circuit, project=True),
-                    test_startup if args.startup_test else None)
+                    test_startup if args.startup_test else None,
+                    (lambda root: model_tool(args, 'preflight-sheets', root)) if args.preflight_sheets else None)
 
 
 def read_spec(args):
@@ -202,7 +203,8 @@ def template_check(args):
     load_circuit(original)
     load_circuit(candidate)
     guard_template(original, candidate, inspect_native(args, original, project=True),
-                   inspect_native(args, candidate, project=True), args.allow_attribute, args.protect_startup)
+                   inspect_native(args, candidate, project=True), args.allow_attribute, args.protect_startup,
+                   args.fill_field)
 
 
 def check_submission(args):
@@ -738,6 +740,8 @@ def parser():
             sub.add_argument('--replay-out', help='New peripheral scenario file on the first difference')
         elif task is package:
             sub.add_argument('--out', required=True)
+            sub.add_argument('--preflight-sheets', action='store_true',
+                             help='Open every packaged .dig independently on clean extraction (JDK 11+)')
             sub.add_argument('--startup-test', help='Run peripheral scenarios on the clean extraction using its own firmware')
             sub.add_argument('--include', action='append', default=[], help='Extra project-relative file, repeat as needed')
         elif task is inspect:
@@ -790,6 +794,8 @@ def parser():
     sub.add_argument('--timeout', default=30, type=float)
     sub.set_defaults(run=assemble)
     sub = operations.add_parser('template-check', help='Protect the starter components, pins and connected nets')
+    sub.add_argument('--fill-field', action='append', default=[], metavar='FIELD=VALUE',
+                     help='Expect this exact value on blank FIELD: lines in template Text notes (repeatable)')
     sub.add_argument('--protect-startup', choices=('settings', 'firmware'),
                      help='Check preload, byte order and program path, optionally verify original firmware hashes')
     sub.add_argument('original')

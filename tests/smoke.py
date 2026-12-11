@@ -129,7 +129,7 @@ async def mcp_smoke(folder, java, jar):
                 ('verify', {'circuit': 'and_gate.dig', 'peripherals': 'replay.json'}),
                 ('preflight', {'circuit': 'and_gate.dig'}),
                 ('package', {'circuit': 'and_gate.dig', 'output': 'project.zip', 'include': ['vectors.txt'],
-                             'startup_test': 'boot.json'}),
+                             'startup_test': 'boot.json', 'preflight_sheets': True}),
                 ('template_check', {'original': 'layout.dig', 'candidate': 'and_gate.dig', 'protect_startup': 'settings'}),
                 ('check_submission', {'archive': 'project.zip', 'contract': 'contract.json'}),
                 ('route', {'layout': 'and_gate.dig', 'plan': 'plan.json', 'output': 'revised.dig',

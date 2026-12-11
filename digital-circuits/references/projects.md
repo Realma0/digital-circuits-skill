@@ -18,6 +18,8 @@ Repeat `--include` for additional project-relative files, such as external test 
 
 The dependency scan also includes circuit-wide program preload files and external ROM manager images. Digital's installed library sheets are listed separately. Packages using them include `digital-library.json` with fingerprints of the JAR and required library files. Verify the extraction with `--local-project` to check the installed library against the manifest.
 
+Add `--preflight-sheets` when every delivered sheet should open and start independently (JDK 11+). This builds a fresh native model for each extracted `.dig`, including extra sheets added with `--include`. Each sheet uses its own directory as the library root, just as when opened directly. Failures identify the sheet and prevent publication of the ZIP. Combine with `--startup-test boot.json` for a functional check on the main circuit. The MCP option is `package.preflight_sheets`.
+
 ## Test keyboard, RAM and display behavior
 
 ```sh

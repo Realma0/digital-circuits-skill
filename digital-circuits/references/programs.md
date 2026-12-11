@@ -51,6 +51,7 @@ Each event rule reports its clock phase, number of samples and number of matches
 
 ```text
 python digital_project.py template-check starter/main.dig project/main.dig --jar Digital.jar
+python digital_project.py template-check starter/ram.dig project/ram.dig --jar Digital.jar --fill-field "Name=Sample User" --fill-field "ID=42"
 python digital_project.py template-check starter/main.dig project/main.dig --jar Digital.jar --allow-attribute Program.lastDataFile
 python digital_project.py template-check starter/main.dig project/main.dig --jar Digital.jar --protect-startup firmware
 python digital_project.py package project/main.dig --jar Digital.jar --out build-42.zip --startup-test boot.json
@@ -58,6 +59,8 @@ python digital_project.py check-submission build-42.zip --contract submission.js
 ```
 
 Compare each protected sheet with the original, keeping its original dependencies next to it. The check preserves component types, labels, protected attributes, pins, immediate subcircuit interfaces, and connected nets. It permits new elements or branches off existing nets. Use a unique label and attribute for a documented exception, or a zero-based `#INDEX.ATTRIBUTE` selector. Run functional tests separately.
+
+`--fill-field FIELD=VALUE` applies to every matching blank `FIELD:` line in the starter's Text notes. It preserves indentation and existing separator spaces, adding one space after a bare colon. The candidate must contain the exact result, including the rest of the note. Notes may move. In MCP, pass entries such as `["ID=42"]` to `template_check.fill_fields`.
 
 `--protect-startup settings` compares the sheet's program preload switch, byte order and configured program path. Choose `firmware` to also verify the resolved paths and SHA-256 hashes of the original active external program/ROM files. Keep a separate original project directory with its original files for this comparison.
 

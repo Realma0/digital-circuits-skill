@@ -40,6 +40,8 @@ python scripts/digital_project.py verify changed/main.dig --peripherals diff.jso
 
 ## 检查最终 SVG
 
+移动 Text 标注后，若文字与另一段标注或元件标签重叠，报告会给出两段文字和坐标。对照成图确认每段标注指向预期的端口或端口组。
+
 ```sh
 python scripts/digital_project.py verify main.dig --svg drawing.svg --svg-report drawing.json --jar Digital.jar
 ```

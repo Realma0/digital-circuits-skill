@@ -1,6 +1,7 @@
 """Regression for declarative construction, model diagnostics and startup firmware."""
 
 import argparse
+from copy import deepcopy
 from itertools import product
 import json
 from pathlib import Path
@@ -55,6 +56,59 @@ def diagnostics(root, run):
         ET.SubElement(wire, 'p2', x='280', y='100')
         circuit.write(output, encoding='utf-8')
         run('preflight', output.name, error=message)
+
+
+def standalone_delivery(root, run):
+    folder = root/'result'
+    leaf = folder/'subtract.dig'
+    extra = folder/'extras'/'spare.dig'
+    extra.parent.mkdir()
+    copy2(leaf, extra)
+    args = ('package', 'result/main.dig', '--preflight-sheets', '--include', 'extras/spare.dig')
+    log = run(*args, '--out', 'usable.zip')
+    assert 'Standalone preflight passed for 3 packaged sheet(s)' in log, log
+    tree = ET.parse(leaf)
+    # A four-bit caller masks a bad default width on the child's own input.
+    tree.find("visualElements/visualElement[elementName='In']/elementAttributes/entry[string='Bits']/int").text = '5'
+    tree.write(leaf, encoding='utf-8')
+    copy2(leaf, extra)
+    run('preflight', 'result/main.dig')
+    log = run(*args, '--out', 'bad-child.zip', error='Standalone preflight failed for 2 of 3 sheets')
+    assert 'subtract.dig:' in log and 'spare.dig:' in log, log
+    assert not (root/'bad-child.zip').exists()
+
+
+def template_notes(root, run):
+    layout(root/'note.dig', [('Text', None, 0, 0, None)])
+    tree = ET.parse(root/'note.dig')
+    original = 'Keep this instruction.\nName:\n  ID:  \n'
+    attributes(tree, 0, Description=('string', original))
+    tree.write(root/'note.dig', encoding='utf-8')
+    note = tree.find("visualElements/visualElement/elementAttributes/entry[string='Description']/string[2]")
+    tree.find('visualElements/visualElement/pos').set('x', '420')
+    filled = 'Keep this instruction.\nName: Sample User\n  ID:  42\n'
+    compare = ('template-check', 'note.dig', 'moved.dig', '--fill-field', 'Name=Sample User', '--fill-field', 'ID=42')
+    note.text = filled
+    tree.write(root/'moved.dig', encoding='utf-8')
+    run(*compare)
+    run(*compare, '--allow-attribute', '#0.Description', error='Cannot exempt Description')
+    run(*compare, '--fill-field', 'Class=A', error='No blank Text field')
+    for changed in (filled.replace('42', '24'), filled.replace('Keep', 'Drop')):
+        note.text = changed
+        tree.write(root/'moved.dig', encoding='utf-8')
+        run(*compare, error='protected attributes')
+    # Two identical notes may both move. A single surviving note cannot satisfy both.
+    for filename, text, x in [('note.dig', original, '60'), ('moved.dig', filled, '240')]:
+        note.text = text
+        tree.find('visualElements/visualElement/pos').set('x', x)
+        twin = deepcopy(tree.find('visualElements/visualElement'))
+        twin.find('pos').set('y', '320')
+        tree.find('visualElements').append(twin)
+        tree.write(root/filename, encoding='utf-8')
+        tree.find('visualElements').remove(twin)
+    run(*compare)
+    tree.write(root/'moved.dig', encoding='utf-8')
+    run(*compare, error='missing a distinct Text note')
 
 
 def placement(root, run):
@@ -256,6 +310,8 @@ if __name__ == '__main__':
         jar = args.jar.resolve()
         invoke = runner(root, jar, args.java)
         run_build(root, invoke)
+        standalone_delivery(root, invoke)
+        template_notes(root, invoke)
         placement(root, invoke)
         parallel_paths(root, invoke)
         diagnostics(root, invoke)

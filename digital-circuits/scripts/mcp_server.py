@@ -90,11 +90,13 @@ def build_server(root, jar, java, nashorn, timeout, customasm=None):
 
     @mcp.tool()
     def package(circuit: str, output: str, include: list[str] | None = None,
-                startup_test: str | None = None) -> dict[str, str]:
-        """Archive resolved files and optionally run a startup scenario on the extracted project's own firmware."""
+                startup_test: str | None = None, preflight_sheets: bool = False) -> dict[str, str]:
+        """Archive resolved files and optionally check each extracted sheet or run a packaged firmware scenario."""
         args = [project_path(circuit), *engine, '--out', project_path(output)]
         if startup_test is not None:
             args.extend(['--startup-test', project_path(startup_test)])
+        if preflight_sheets:
+            args.append('--preflight-sheets')
         for path in include or []:
             args.extend(['--include', path])
         return run('package', args)
@@ -120,13 +122,15 @@ def build_server(root, jar, java, nashorn, timeout, customasm=None):
 
     @mcp.tool()
     def template_check(original: str, candidate: str, allow_attributes: list[str] | None = None,
-                       protect_startup: str | None = None) -> dict[str, str]:
+                       protect_startup: str | None = None, fill_fields: list[str] | None = None) -> dict[str, str]:
         """Protect components and nets. Set protect_startup to 'settings' or 'firmware' for boot checks."""
         args = [project_path(original), project_path(candidate), *engine]
         if protect_startup is not None:
             args.extend(['--protect-startup', protect_startup])
         for attribute in allow_attributes or []:
             args.append(f'--allow-attribute={attribute}')
+        for field in fill_fields or []:
+            args.append(f'--fill-field={field}')
         return run('template-check', args)
 
     @mcp.tool()

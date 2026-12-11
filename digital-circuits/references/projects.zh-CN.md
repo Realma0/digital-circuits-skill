@@ -18,6 +18,8 @@ python scripts/digital_project.py package main.dig --jar Digital.jar --out deliv
 
 依赖扫描也覆盖主图设置里的启动程序和 ROM Manager 的外部镜像。使用 Digital 安装目录里的器件库时，ZIP 会加入 `digital-library.json`，记录所需库文件和 Digital.jar 的指纹。解压后可用 `--local-project` 核对本机库与清单。
 
+需要接收者单独打开并启动每张图时，给打包命令加上 `--preflight-sheets`（JDK 11+）。工具会以每张图所在目录为库根目录，为解压出的每个 `.dig` 独立建立原生模型，包括通过 `--include` 加入的附图。检查失败会列出对应文件，全部通过后才生成 ZIP。可同时用 `--startup-test boot.json` 检查主图的运行结果。MCP 对应参数为 `package.preflight_sheets`。
+
 ## 测试键盘、RAM 和屏幕
 
 ```sh
