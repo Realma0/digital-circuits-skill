@@ -1,5 +1,17 @@
 # Project files and peripheral tests
 
+Use `package --suite suite.json --suite-report extracted.json` to rerun independent tests on extracted sheets before publishing the ZIP. Include the entry sheet in the suite. See [extraction paths](evidence.md).
+
+## Check the filename and ZIP members
+
+For a submission requiring exactly two root-level sheets in `lab.zip` save this `submission.json`. The regular expression matches the entire archive filename. `required` lists mandatory files and `allowed` lists permitted extras.
+
+```json
+{"archive_pattern":"lab\\.zip","required":["main.dig","half.dig"],"allowed":[]}
+```
+
+Run `python scripts/digital_project.py check-submission lab.zip --contract submission.json`. Also review the extraction report for distinct stimuli and assertions per output. `--expect-tests 1` means one passing case even when that case contains eight rows.
+
 [简体中文](projects.zh-CN.md)
 
 ## Check and package a project

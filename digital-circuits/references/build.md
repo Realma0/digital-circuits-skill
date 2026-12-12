@@ -1,5 +1,7 @@
 # Build from named components
 
+Use exact native attribute names. `Bits` and `bits` are different keys. Check `catalog` for the native type, bounds and enum choices. Preserve unsupported complex settings in a starter. See [independent contracts and alternative layouts](evidence.md) for `--interface`, `--optimize-layout` and `--report`.
+
 Use a full JDK 11 or later. Run these commands from the skill folder or use the absolute script path.
 
 ```sh

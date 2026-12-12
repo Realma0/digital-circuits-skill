@@ -13,6 +13,7 @@ from xml.etree import ElementTree as ET
 from zipfile import BadZipFile
 
 from compare_circuits import COMBINATIONAL, SEQUENTIAL
+from digital_runtime import isolated
 from project_baseline import digest, scoped_path
 from project_files import LIBRARY_MANIFEST, require_assets
 from test_tables import TABLE_SUFFIXES
@@ -37,7 +38,7 @@ def runtime_key(scripts, java, jar, timeout):
         file = java.parent.parent/relative
         if file.is_file():
             files.append(file)
-    return signature([sys.version, platform.platform(), str(jar), str(java),
+    return signature([sys.version, platform.platform(), str(jar), str(java), isolated(),
                       (info.stdout+info.stderr).decode(errors='replace'), [(p.name, file_hash(p)) for p in files]])
 
 
@@ -89,11 +90,11 @@ def cached_record(path):
     return {}
 
 
-def store_record(path, files, key):
+def store_record(path, files, key, evidence):
     with NamedTemporaryFile('w', encoding='utf-8', dir=path.parent, delete=False) as handle:
         temp = Path(handle.name)
         try:
-            json.dump({'files': files, 'key': key}, handle)
+            json.dump({'files': files, 'key': key, 'evidence': evidence}, handle)
         except BaseException:
             handle.close()
             temp.unlink()
@@ -104,35 +105,78 @@ def store_record(path, files, key):
         temp.unlink(missing_ok=True)
 
 
-def run_suite(spec, suite, cache, full, engine, inspect, verify):
-    if not isinstance(spec, dict) or set(spec) != {'checks'} or not isinstance(spec['checks'], list) or not spec['checks']:
+def run_suite(spec, suite, cache, full, engine, inspect, verify, result, defaults=None,
+              sheet_root=None, required_main=None, read_json=None):
+    if (not isinstance(spec, dict) or set(spec) - {'checks', 'requirements'}
+            or not isinstance(spec.get('checks'), list) or not spec['checks']):
         raise ValueError('Suite needs a nonempty checks array.')
     jobs = []
-    for job in spec['checks']:
-        if not isinstance(job, dict) or set(job) not in ({'sheet', 'tests'}, {'sheet', 'cycles'}):
-            raise ValueError('Each suite check requires sheet and either tests or cycles.')
-        if any(not isinstance(value, str) or not value for value in job.values()):
+    identifiers = set()
+    for raw in spec['checks']:
+        optional = {'test_source', 'require_all_outputs', 'require_output', 'require_complete', 'id',
+                    'interface', 'require_reachable'}
+        if not isinstance(raw, dict) or set(raw) - optional not in ({'sheet', 'tests'}, {'sheet', 'cycles'},
+                                                                   {'sheet', 'behavior'}, {'sheet'}):
+            raise ValueError('Each suite check requires a sheet and one of tests, cycles, behavior or embedded tests.')
+        job = {**(defaults or {}), **raw}
+        mode = next((m for m in ('tests', 'cycles', 'behavior') if m in job), None)
+        if any(not isinstance(job[key], str) or not job[key].strip() for key in ('sheet', mode, 'id', 'interface') if key in job):
             raise ValueError('Suite paths must be nonempty strings.')
-        mode = 'cycles' if 'cycles' in job else 'tests'
-        main, test = [scoped_path(suite.parent, job[k]) for k in ('sheet', mode)]
+        if 'id' in job:
+            if job['id'] in identifiers:
+                raise ValueError(f"Duplicate suite check id: {job['id']}.")
+            identifiers.add(job['id'])
+        if 'interface' in job:
+            scoped_path(suite.parent, job['interface'])
+        if 'require_reachable' in job and (type(job['require_reachable']) is not bool or mode != 'behavior'):
+            raise ValueError('require_reachable is a boolean for FSM behavior checks.')
+        source = job.get('test_source', 'auto')
+        if (source not in ('auto', 'embedded', 'external', 'both')
+                or (mode is None and source != 'embedded')
+                or (mode != 'tests' and source in ('external', 'both')) or (mode == 'tests' and source == 'embedded')):
+            raise ValueError(f"Invalid test_source for {job['sheet']}. Use embedded for a standalone native test.")
+        if (any(type(job.get(k, False)) is not bool for k in ('require_all_outputs', 'require_complete'))
+                or not isinstance(job.get('require_output', []), list)
+                or any(not isinstance(n, str) or not n for n in job.get('require_output', []))):
+            raise ValueError('Use boolean coverage switches and a list of require_output names.')
+        main = scoped_path(sheet_root or suite.parent, job['sheet'])
+        test = scoped_path(suite.parent, job[mode]) if mode else main
         if main.suffix.lower() != '.dig' or (mode == 'tests' and test.suffix.lower() not in TABLE_SUFFIXES):
             raise ValueError('Suite checks take .dig sheets and literal vector tables or JSON cycles.')
         jobs.append((job, mode, main, test))
+    if required_main and not any(main == required_main for _, _, main, _ in jobs):
+        raise ValueError(f'Extraction suite must include the entry sheet {required_main.name}.')
+    if 'requirements' in spec:
+        from requirement_links import prepare_links
+        if not isinstance(spec['requirements'], str) or not spec['requirements'].strip():
+            raise ValueError('requirements must point to a reviewed source index.')
+        index = scoped_path(suite.parent, spec['requirements'])
+        result['requirements'] = prepare_links(read_json(index), index.parent, jobs)
+
+    def job_key(job):
+        if 'interface' not in job:
+            return job
+        return [job, digest(scoped_path(suite.parent, job['interface']))]
+
     if cache:
         cache.mkdir(parents=True, exist_ok=True)
     start = monotonic()
     engine = engine() if cache else None
     ran = reused = 0
     failures = []
+    checks = result['checks'] = []
     for job, mode, main, test in jobs:
-        label = job['sheet'] + ' / ' + job[mode]
+        label = job['sheet'] + ' / ' + (job[mode] if mode else 'embedded')
+        item = {'job': job, 'reused': False, 'evidence': {}}
+        checks.append(item)
         try:
             missing = next((path for path in (main, test) if not path.is_file()), None)
             record = cache/(signature([str(suite), job])+'.pass.json') if cache else None
             previous = cached_record(record) if missing is None and not full else {}
-            if previous and main.name in previous['files'] and previous.get('key') and previous['key'] == fingerprint(
-                    main, test, previous['files'], engine, job):
+            if previous and isinstance(previous.get('evidence'), dict) and previous['evidence'].get('status') == 'passed' and main.name in previous['files'] and previous.get('key') and previous['key'] == fingerprint(
+                    main, test, previous['files'], engine, job_key(job)):
                 reused += 1
+                item.update(reused=True, evidence=previous['evidence'])
                 print(f'REUSED {label}')
                 continue
             ran += 1
@@ -149,15 +193,22 @@ def run_suite(spec, suite, cache, full, engine, inspect, verify):
                               for name, item in snapshot[group].items()}
                     if before != digest(main) or any(digest(scoped_path(main.parent, n)) != h for n, h in hashes.items()):
                         raise ValueError('Project changed during dependency inspection. Retry.')
-                    key = fingerprint(main, test, files, engine, job)
-            verify(main, mode, test, snapshot if cache else None)
+                    key = fingerprint(main, test, files, engine, job_key(job))
+            verify(main, mode, test, snapshot if cache else None, job, item['evidence'])
             if files and key:
-                if key != fingerprint(main, test, files, engine, job):
+                if key != fingerprint(main, test, files, engine, job_key(job)):
                     raise ValueError('Project changed during verification. Retry.')
-                store_record(record, files, key)
+                store_record(record, files, key, item['evidence'])
         except (OSError, ValueError, KeyError, ET.ParseError, BadZipFile, subprocess.TimeoutExpired) as error:
+            item['evidence'].update(status='failed', error=str(error))
             failures.append(f'{label}: {error}')
             print(f'FAILED {failures[-1]}')
+    result.update(ran=ran, reused=reused, failed=len(failures), elapsed=round(monotonic()-start, 3))
     print(f'Suite: ran {ran}, reused {reused}, failed {len(failures)}, elapsed {monotonic()-start:.2f}s.')
+    if 'requirements' in result:
+        from requirement_links import evaluate_links
+        problems = evaluate_links(result['requirements'], checks, jobs)
+        result['requirement_errors'] = len(problems)
+        failures.extend(problems)
     if failures:
         raise ValueError('\n'.join(failures))

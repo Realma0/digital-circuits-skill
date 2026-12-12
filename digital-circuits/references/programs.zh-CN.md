@@ -1,5 +1,7 @@
 # 程序、模板与交付检查
 
+对主体为扫描图、仅有少量页脚文字的 PDF，`--ocr sparse` 会在不足 60 个字母或数字时保留原文并追加 OCR。符号影响电路含义时对照原图，见[需求复核索引](evidence.zh-CN.md)。
+
 命令中的 `digital_project.py` 位于 Skill 的 `scripts` 目录。请在项目目录执行，并替换示例路径和标签。完整 JSON 示例见 [英文参考](programs.md)。
 
 ## 汇编与仿真

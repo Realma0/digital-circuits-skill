@@ -15,7 +15,7 @@ def fields(obj, required, optional=()):
 
 def fifo(spec):
     fields(spec, ('model', 'clock', 'depth', 'signals', 'operations'),
-           ('name', 'trace', 'read_phase', 'accept_write_on_full_read'))
+           ('name', 'trace', 'read_phase', 'accept_write_on_full_read', 'read_latency'))
     pins = spec['signals']
     fields(pins, ('reset', 'write', 'read', 'din', 'dout'), ('empty', 'full', 'read_valid'))
     if (not all(isinstance(p, str) and p for p in pins.values())
@@ -28,6 +28,11 @@ def fifo(spec):
         raise ValueError('Invalid FIFO depth, read phase or full-queue exchange policy.')
     if not isinstance(ops, list) or not ops or not isinstance(ops[0], dict) or ops[0].get('reset') is not True:
         raise ValueError('Start the FIFO sequence with a synchronous reset.')
+    latency, windows = spec.get('read_latency'), []
+    if 'read_latency' in spec and ('read_valid' not in pins or not isinstance(latency, list)
+            or len(latency) != 2 or any(type(n) is not int for n in latency)
+            or not 0 <= latency[0] <= latency[1]):
+        raise ValueError('Use read_valid and read_latency [min, max] in nonnegative ticks from an accepted pop.')
     queue, steps, reads = deque(), [], []
     for index, op in enumerate(ops, 1):
         fields(op, (), ('reset', 'push', 'pop'))
@@ -45,6 +50,8 @@ def fifo(spec):
             if accepting_read:
                 value = {pins['dout']: queue.popleft()}
                 reads.append(value)
+                if latency:
+                    windows.append([index+delay for delay in latency])
                 if 'read_valid' not in pins:
                     step.update(name=f'FIFO read #{len(reads)}', phases={phase: value})
             if accepting_write:
@@ -58,6 +65,8 @@ def fifo(spec):
     case = {'name': spec.get('name', 'FIFO reference'), 'steps': steps}
     if 'read_valid' in pins:
         case['events'] = [{'name': 'FIFO read', 'phase': phase, 'when': {pins['read_valid']: 1}, 'expect': reads}]
+        if latency:
+            case['events'][0]['windows'] = windows
     return case
 
 
@@ -73,13 +82,20 @@ def compile_reference(source):
             raise ValueError('Provide at least one independent reference stream.')
         events = []
         for stream in spec['streams']:
-            fields(stream, ('name', 'phase', 'when', 'expected'))
+            fields(stream, ('name', 'phase', 'when', 'expected'), ('windows',))
             records = stream['expected']
             if isinstance(records, str):
                 records = json.loads(scoped_path(source.parent, records).read_text(encoding='utf-8-sig'))
             if not isinstance(records, list) or not all(isinstance(row, dict) and row for row in records):
                 raise ValueError('Use an array of nonempty signal records, or [] to expect no transactions.')
             events.append({'name': stream['name'], 'phase': stream['phase'], 'when': stream['when'], 'expect': records})
+            if 'windows' in stream:
+                windows = stream['windows']
+                if (not isinstance(windows, list) or len(windows) != len(records) or any(
+                        not isinstance(w, list) or len(w) != 2 or any(type(t) is not int for t in w)
+                        or not 1 <= w[0] <= w[1] for w in windows)):
+                    raise ValueError('Use one inclusive [first, last] window of 1-based ticks per record.')
+                events[-1]['windows'] = windows
         case = {'name': spec.get('name', 'Transaction reference'), 'steps': spec['steps'], 'events': events}
     else:
         raise ValueError("Reference model must be 'fifo' or 'transactions'.")

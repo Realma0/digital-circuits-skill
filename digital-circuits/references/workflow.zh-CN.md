@@ -1,5 +1,7 @@
 # 脚本和验证用法
 
+先用 `doctor --jar 路径` 检查。依次采用 `--java`、`DIGITAL_JAVA`、PATH 中的 `java`。Windows 首选项初始化失败时，用完整 JDK 并在当前进程设置 `$env:DIGITAL_ISOLATED_PREFS = "1"`，使用临时默认配置。可用 `--timeout` 限制每条外部命令。MCP 参数和自测见[验收示例](evidence.zh-CN.md)。
+
 命令从技能目录执行。脚本需要 Python 3.9+ 和 Digital.jar。`--java` 可指定实际的 `java.exe`，已有可用的 `PATH` 时可以省略。示例以 PowerShell 为例，请替换路径。
 
 ```powershell
@@ -18,11 +20,10 @@ java -cp "$jar" CLI svg "$main" -svg 'C:\project\lab07.svg'
 java -jar "$jar" "$main"
 ```
 
-如果 `java -version` 正常而 CLI 在隔离终端卡住，给调用设超时并保留诊断输出。如果确实卡在 Windows Java 首选项初始化，按平台的授权流程在普通本机环境重试。这个现象曾在 Lab 07 的环境出现。用 GUI 打开文件和执行无界面测试都可以走命令行。
 
 ## 用 Digital 读引脚，然后生成普通线段
 
-Digital v0.31 是参考版本。`inspect` 和 `verify --plan` 根据 Java 版本选择读取方式。**JDK 11+** 使用 Java 源文件模式。**Java 8** 使用 Nashorn，脚本在实际运行时目录查找 `lib/ext/nashorn.jar`，也可以用 `--nashorn` 指定。只跑内置仿真的 `verify` 可直接用 Digital 命令行。
+Digital v0.31 是参考版本。`inspect` 和 `verify --plan` 根据 Java 版本选择读取方式。**JDK 11+** 优先编译临时辅助类。**Java 8** 使用 Nashorn，脚本在实际运行时目录查找 `lib/ext/nashorn.jar`，也可以用 `--nashorn` 指定。只跑内置仿真的 `verify` 可直接用 Digital 命令行。
 
 ```powershell
 $java = 'C:\path\to\jdk\bin\java.exe'

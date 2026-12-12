@@ -14,10 +14,12 @@ import shutil
 import subprocess
 import sys
 from tempfile import NamedTemporaryFile, TemporaryDirectory
+from time import monotonic
 from xml.etree import ElementTree as ET
 from zipfile import BadZipFile
 
 from project_baseline import affected, changed_files, check_baseline, check_route_snapshot, digest, scoped_path
+from digital_runtime import java_command, helper_command, runtime_info
 
 
 SCRIPTS = Path(__file__).resolve().parent
@@ -43,11 +45,31 @@ def load_circuit(path, preserve_comments=False):
 
 
 def document(path):
-    return json.loads(path.read_text(encoding='utf-8-sig'))
+    def unique(pairs):
+        result = {}
+        for name, value in pairs:
+            if name in result:
+                raise ValueError(f'{path.name}: duplicate JSON key {name!r}.')
+            result[name] = value
+        return result
+    return json.loads(path.read_text(encoding='utf-8-sig'), object_pairs_hook=unique)
 
 
 def write_json(path, value):
     path.write_text(json.dumps(value, indent=2, ensure_ascii=False) + '\n', encoding='utf-8')
+
+
+def new_json(value):
+    path = absolute_path(value)
+    if path.suffix.lower() != '.json' or path.exists() or not path.parent.is_dir():
+        raise ValueError(f'Use a new .json file under an existing directory: {path}')
+    return path
+
+
+def save_new(path, data):
+    with path.open('x', encoding='utf-8') as stream:
+        json.dump(data, stream, indent=2, ensure_ascii=False)
+        stream.write('\n')
 
 
 def command(args, argv, cwd, allow_empty_tests=False, encoding=None):
@@ -61,7 +83,14 @@ def command(args, argv, cwd, allow_empty_tests=False, encoding=None):
     if result.stderr:
         print(result.stderr, end='' if result.stderr.endswith('\n') else '\n', file=sys.stderr)
     if result.returncode:
-        raise ValueError(f'Digital command failed with exit code {result.returncode}.')
+        lines = (result.stdout + '\n' + result.stderr).strip().splitlines()
+        if 'WindowsPreferences' in result.stderr and 'SecurityException' in result.stderr:
+            raise ValueError('Java preferences are unavailable. Try a full JDK with DIGITAL_ISOLATED_PREFS=1.')
+        detail = [line for line in lines if line.strip() and not line.startswith('\tat ')]
+        if len(detail) > 10:
+            detail = detail[:4] + ['...'] + detail[-6:]
+        message = '\n'.join(detail)[:2400]
+        raise ValueError(f'Digital command failed with exit code {result.returncode}. {message}'.rstrip())
     return result.stdout
 
 
@@ -100,17 +129,16 @@ def inspect_native(args, circuit, project=False, root=None):
     if args.nashorn or major == 8:
         nashorn = nashorn_path(args, java)
         classpath = os.pathsep.join([str(jar), str(nashorn)])
-        entry = ['jdk.nashorn.tools.Shell', str(SCRIPTS/'inspect_pins.js'), '--']
+        entry = [*java_command(java, classpath, args.timeout, english=False),
+                 'jdk.nashorn.tools.Shell', str(SCRIPTS/'inspect_pins.js'), '--']
     elif major >= 11:
-        classpath = str(jar)
-        entry = [str(SCRIPTS/'InspectPins.java')]
+        entry = helper_command(java, jar, args.timeout, 'InspectPins', english=False)
     else:
         raise ValueError('Native inspection requires Java 8 with Nashorn or a JDK 11+.')
     with TemporaryDirectory(prefix='digital-pins-') as temporary:
         output = Path(temporary)/'pins.json'
         mode = ['--project' if project else '--sheet', str(root)]
-        command(args, [java, '-Djava.awt.headless=true', '-cp', classpath,
-                       *entry, str(circuit), str(output), *mode], root)
+        command(args, [*entry, str(circuit), str(output), *mode], root, encoding='utf-8')
         snapshot = document(output)
     stock = Path(snapshot.pop('library_root')).resolve()
     for group, base in [('dependencies', root), ('library_dependencies', stock)]:
@@ -162,16 +190,39 @@ def package(args):
             write_json(spec, scenario)
             run_peripherals(args, circuit, spec=spec)
 
+    if args.suite_report and not args.suite:
+        raise ValueError('--suite-report requires --suite.')
+
+    def check_extraction(root):
+        if args.preflight_sheets:
+            model_tool(args, 'preflight-sheets', root)
+        if args.suite:
+            options = parser().parse_args(['verify-suite', args.suite, '--full', '--java', args.java,
+                                           '--jar', args.jar, '--timeout', str(args.timeout)])
+            options.report = args.suite_report
+            verify_suite(options, extracted=root, required_main=root/main.name)
+            print('Sheet regressions passed on the clean extraction with no cache reuse.')
+
     archive_project(main, output, {'sha256': before, **snapshot}, args.include,
                     lambda circuit: inspect_native(args, circuit, project=True),
                     test_startup if args.startup_test else None,
-                    (lambda root: model_tool(args, 'preflight-sheets', root)) if args.preflight_sheets else None)
+                    check_extraction if args.preflight_sheets or args.suite else None)
 
 
 def read_spec(args):
-    from read_spec import read_spec as extract
+    from read_spec import read_spec as extract, requirement_candidates
 
-    result = extract(existing_file(args.spec), ocr=args.ocr, ocr_language=args.ocr_lang, timeout=args.timeout)
+    index = new_json(args.requirements_out) if args.requirements_out else None
+    if args.out and absolute_path(args.out) in (index, existing_file(args.spec)):
+        raise ValueError('Use separate files for the specification, extracted text and review candidates.')
+    source = existing_file(args.spec)
+    before = digest(source) if index else None
+    result = extract(source, ocr=args.ocr, ocr_language=args.ocr_lang, timeout=args.timeout)
+    if index:
+        if digest(source) != before:
+            raise ValueError('Source document changed during extraction. Read it again.')
+        filename = source.relative_to(index.parent).as_posix() if source.is_relative_to(index.parent) else source.name
+        save_new(index, {**requirement_candidates(result, filename), 'source_sha256': before})
     if args.out:
         absolute_path(args.out).write_text(result, encoding='utf-8')
     else:
@@ -183,8 +234,11 @@ def check_interface(args):
 
     circuit = existing_file(args.circuit)
     load_circuit(circuit)
-    compare(circuit, document(existing_file(args.interface)) if args.interface else None,
+    spec = document(existing_file(args.interface)) if args.interface else None
+    compare(circuit, spec,
             existing_file(args.tests) if args.tests else None)
+    if spec and spec.get('constraints'):
+        print('This command checks ports only. Use verify --interface to enforce structural constraints.')
 
 
 def assemble(args):
@@ -221,9 +275,27 @@ def model_tool(args, *arguments):
     if java_major(java, args.timeout) < 11:
         raise ValueError('Native model tools require a full JDK 11 or later. Set --java to its executable.')
     jar = existing_file(args.jar)
-    command(args, [java, '-Djava.awt.headless=true', '-Dfile.encoding=UTF-8',
-                   '-Duser.language=en', '-Duser.country=US', '-cp', str(jar),
-                   str(SCRIPTS/'ProjectModel.java'), *map(str, arguments)], Path.cwd(), encoding='utf-8')
+    return command(args, [*helper_command(java, jar, args.timeout, 'ProjectModel'), *map(str, arguments)],
+                   Path.cwd(), encoding='utf-8')
+
+
+def doctor(args):
+    from digital_runtime import compiled_helpers
+    java = java_bin(args)
+    jar = existing_file(args.jar)
+    info = runtime_info(java, jar, java_major(java, args.timeout))
+    if info['java_major'] >= 11:
+        stats = jar.stat()
+        folder, elapsed = compiled_helpers(java, str(jar), (stats.st_mtime_ns, stats.st_size), args.timeout)
+        info.update(helpers='compiled' if folder else 'single-source fallback', compile_seconds=round(elapsed, 3))
+    print(json.dumps(info, indent=2, ensure_ascii=False))
+    with TemporaryDirectory(prefix='digital-doctor-') as folder:
+        target = Path(folder)/'parts.json'
+        model_tool(args, 'catalog', '', folder, target)
+        names = document(target)
+        if not {'In', 'Out', 'And'} <= set(names):
+            raise ValueError('Native catalog lacks required components.')
+        print(f'Headless catalog ready: {len(names)} component types.')
 
 
 def catalog(args):
@@ -241,16 +313,43 @@ def catalog(args):
 
 
 def compare(args):
+    report = new_json(args.report) if args.report else None
+    if args.replay_out and report and absolute_path(args.replay_out) == report:
+        raise ValueError('Use distinct report and replay filenames.')
+    result = {'status': 'failed', 'behavior': 'not run'}
+    try:
+        compare_checked(args, result)
+        result['status'] = 'passed'
+    except (ValueError, OSError, KeyError, ET.ParseError, subprocess.TimeoutExpired) as error:
+        result['error'] = str(error)
+        raise
+    finally:
+        if report:
+            save_new(report, result)
+
+
+def compare_checked(args, result):
     from compare_circuits import COMBINATIONAL, SEQUENTIAL, config
     from reference_model import save_replay
 
     left, right = existing_file(args.circuit), existing_file(args.candidate)
-    request = config(left, right, args.clock, args.reset, args.reset_level, args.depth)
+    if args.structure_only and (args.replay_out or args.clock or args.reset or args.depth != 1 or args.reset_level != 1):
+        raise ValueError('--structure-only does not run clocked or replay tests.')
+    result.update(reference=left.name, candidate=right.name)
     java = java_bin(args)
     if java_major(java, args.timeout) < 11:
         raise ValueError('Native comparison requires JDK 11 or later.')
-    for path in {left, right}:
-        snapshot = inspect_native(args, path, project=True)
+    snapshots = {path: inspect_native(args, path, project=True) for path in dict.fromkeys([left, right])}
+    if args.structure_only or args.report:
+        from project_delta import compare_structure
+        result['structure'] = compare_structure(left, right, snapshots[left], snapshots[right],
+                                                lambda path, root: inspect_native(args, path, root=root))
+    if args.structure_only:
+        print('Structure only. No behavioral comparison ran.')
+        return
+    request = config(left, right, args.clock, args.reset, args.reset_level, args.depth)
+    result['domain'] = request
+    for path, snapshot in snapshots.items():
         allowed = COMBINATIONAL | (SEQUENTIAL if args.clock else set())
         if snapshot['library_dependencies'] or snapshot['assets'] or snapshot['unresolved_assets']:
             raise ValueError('Comparison supports self-contained local deterministic logic sheets.')
@@ -259,18 +358,115 @@ def compare(args):
             unknown = {kind for kind in types if kind not in allowed and not kind.lower().endswith('.dig')}
             if unknown:
                 raise ValueError(f'{sheet.name}: components outside comparison scope: {sorted(unknown)}.')
+    replay = first_difference(args, left, right, request)
+    if replay:
+        result.update(behavior='different', counterexample=replay)
+        save_replay(right, replay, absolute_path(args.replay_out) if args.replay_out else None)
+        raise ValueError('Circuit comparison found a difference.')
+    result['behavior'] = 'matched within domain'
+
+
+def first_difference(args, left, right, request):
+    java = java_bin(args)
     with TemporaryDirectory(prefix='digital-compare-') as directory:
         spec, replay = Path(directory)/'config.json', Path(directory)/'replay.json'
         write_json(spec, request)
-        command(args, [java, '-Djava.awt.headless=true', '-Dfile.encoding=UTF-8', '-cp', str(existing_file(args.jar)),
-                       str(SCRIPTS/'PeripheralTest.java'), '--compare', str(left), str(right), str(spec), str(replay)],
+        command(args, [*helper_command(java, existing_file(args.jar), args.timeout, 'PeripheralTest'),
+                       '--compare', str(left), str(right), str(spec), str(replay)],
                 left.parent, encoding='utf-8')
-        if replay.exists():
-            save_replay(right, document(replay), absolute_path(args.replay_out) if args.replay_out else None)
-            raise ValueError('Circuit comparison found a difference.')
+        return document(replay) if replay.exists() else None
 
 
-def verify_suite(args):
+def fanin(args, main, snapshot, output, limit=80):
+    from fanin_trace import trace, describe
+    result = trace(main, snapshot, output, lambda p: inspect_native(args, p, root=main.parent), limit)
+    describe(result)
+    return result
+
+
+def explain(args):
+    from fanin_trace import overview
+    from test_tables import test_inventory, test_ports
+    main = existing_file(args.circuit)
+    report = new_json(args.report) if args.report else None
+    snapshot = inspect_native(args, main, project=True)
+    result = dict(overview(snapshot), circuit=main.name, tests=test_inventory(load_circuit(main)),
+                  ports=test_ports(main))
+    print(json.dumps(result, ensure_ascii=False, indent=2))
+    if args.stats:
+        import csv
+        import io
+        native = command(args, [*java_command(java_bin(args), existing_file(args.jar), args.timeout),
+                                'CLI', 'stats', str(main)], main.parent, encoding='utf-8')
+        result['model_stats'] = list(csv.DictReader(io.StringIO(native)))
+    if args.output:
+        result['fanin'] = fanin(args, main, snapshot, args.output, args.limit)
+    if report:
+        save_new(report, result)
+
+
+def mutation_test(args):
+    from fault_checks import run_mutations
+    main, report = existing_file(args.circuit), new_json(args.report)
+    result = {'circuit': main.name, 'status': 'failed'}
+    try:
+        snapshot = inspect_native(args, main, project=True)
+        java = [*java_command(java_bin(args), existing_file(args.jar), args.timeout), 'CLI']
+        run_mutations(main, snapshot, java, args.timeout,
+                      existing_file(args.tests) if args.tests else None,
+                      document(existing_file(args.cycles)) if args.cycles else None, args.limit,
+                      (lambda a, b, r: first_difference(args, a, b, r)) if args.suggest else None,
+                      args.require_all, result)
+        result['status'] = 'passed'
+    except (ValueError, OSError, KeyError, ET.ParseError, subprocess.TimeoutExpired) as error:
+        result['error'] = str(error)
+        raise
+    finally:
+        save_new(report, result)
+
+
+def timing(args):
+    from timing_trace import stimulus, summarize, save_vcd
+    main, java = existing_file(args.circuit), java_bin(args)
+    if java_major(java, args.timeout) < 11:
+        raise ValueError('Timing requires a full JDK 11 or newer.')
+    report = new_json(args.report)
+    vcd = absolute_path(args.vcd) if args.vcd else None
+    if vcd and (vcd.suffix.lower() != '.vcd' or vcd.exists() or not vcd.parent.is_dir()):
+        raise ValueError('Use a new .vcd file in an existing directory.')
+    result = {'status': 'failed', 'circuit': main.name, 'fail_on_glitch': args.fail_on_glitch}
+    try:
+        request, labels, watch = stimulus(main, existing_file(args.tests) if args.tests else None,
+                                          document(existing_file(args.cycles)) if args.cycles else None,
+                                          args.watch)
+        with TemporaryDirectory(prefix='digital-timing-') as folder:
+            source, target = Path(folder)/'inputs.json', Path(folder)/'observed.json'
+            write_json(source, request)
+            command(args, [*helper_command(java, existing_file(args.jar), args.timeout, 'PeripheralTest'),
+                           '--timing', str(main), str(source), str(target)],
+                    main.parent, encoding='utf-8')
+            result.update(summarize(document(target), labels, request['probe'], watch))
+        if vcd:
+            save_vcd(vcd, result)
+        incidents, mismatches = result['glitches'], result['mismatches']
+        print(f"Timing: {len(labels)} drive intervals, {result['microsteps']} Digital microsteps, "
+              f"{result['assertions']} settled assertions, {len(mismatches)} mismatches, "
+              f"{len(incidents)} possible glitches. No physical timing inference.")
+        if incidents:
+            print(f'First possible glitch: {incidents[0]}')
+        if mismatches:
+            raise ValueError(f'First settled mismatch: {mismatches[0]}')
+        if incidents and args.fail_on_glitch:
+            raise ValueError('Detected multiple changes per watched bit in a single drive interval.')
+        result['status'] = 'passed'
+    except (OSError, ValueError, KeyError, ET.ParseError, subprocess.TimeoutExpired) as error:
+        result['error'] = str(error)
+        raise
+    finally:
+        save_new(report, result)
+
+
+def verify_suite(args, extracted=None, required_main=None):
     from verification_suite import run_suite, runtime_key
     suite = existing_file(args.suite)
     java, jar = Path(java_bin(args)), existing_file(args.jar)
@@ -280,32 +476,112 @@ def verify_suite(args):
     def engine():
         return runtime_key(SCRIPTS, java, jar, args.timeout)
 
-    def run(main, mode, test, snapshot):
+    def run(main, mode, test, snapshot, job, evidence):
         options = parser().parse_args(['verify', str(main), '--preflight', '--local-project',
-                                      '--'+mode, str(test), '--jar', str(jar), '--java', str(java),
-                                      '--timeout', str(args.timeout)])
-        verify(options, current=snapshot)
-    run_suite(document(suite), suite, cache, args.full, engine,
-              lambda main: inspect_native(args, main, project=True), run)
+                                      '--jar', str(jar), '--java', str(java), '--timeout', str(args.timeout)])
+        if mode:
+            setattr(options, mode, str(test))
+        if 'interface' in job:
+            options.interface = str(scoped_path(suite.parent, job['interface']))
+        if 'require_reachable' in job:
+            options.require_reachable = job['require_reachable']
+        for key in ('test_source', 'require_all_outputs', 'require_output', 'require_complete'):
+            if key in job:
+                setattr(options, key, job[key])
+        verify(options, current=snapshot, evidence=evidence)
+
+    report = new_json(args.report) if args.report else None
+    result = {'status': 'failed', 'clean_extraction': extracted is not None}
+    defaults = {k: getattr(args, k) for k in ('test_source', 'require_all_outputs') if getattr(args, k)}
+    try:
+        run_suite(document(suite), suite, cache, args.full, engine,
+                  lambda main: inspect_native(args, main, project=True), run, result, defaults,
+                  sheet_root=extracted, required_main=required_main, read_json=document)
+        result['status'] = 'passed'
+    except (ValueError, OSError, KeyError, ET.ParseError, subprocess.TimeoutExpired) as error:
+        result['error'] = str(error)
+        raise
+    finally:
+        if report:
+            save_new(report, result)
+    return result
 
 
 def preflight(args):
+    from attribute_checks import check_xml_widths
+    check_xml_widths(load_circuit(existing_file(args.circuit)), Path(args.circuit).name)
     model_tool(args, 'preflight', existing_file(args.circuit))
 
 
 def build(args):
+    report = new_json(args.report) if args.report else None
+    start = monotonic()
+    result = {'status': 'failed'}
+    try:
+        build_checked(args, result)
+        result['status'] = 'passed'
+    except (ValueError, OSError, KeyError, ET.ParseError, subprocess.TimeoutExpired) as error:
+        result['error'] = str(error)
+        raise
+    finally:
+        result['elapsed_seconds'] = round(monotonic()-start, 3)
+        if report:
+            save_new(report, result)
+
+
+def build_checked(args, result):
     from build_circuit import build_project
+    from attribute_checks import check_attributes
+    from project_interface import check_interface as compare_interface, expected_ports
+    contract = document(existing_file(args.interface)) if args.interface else None
+    if args.interface:
+        expected_ports(contract)
+
+    def attributes(sheets):
+        kinds = sorted({p['type'] for sheet in sheets.values() for p in sheet['components'].values()
+                        if not p['type'].lower().endswith('.dig') and p.get('attributes')})
+        schema = {}
+        if kinds:
+            with TemporaryDirectory(prefix='digital-schema-') as directory:
+                request, result = Path(directory)/'kinds.json', Path(directory)/'fields.json'
+                write_json(request, kinds)
+                model_tool(args, 'schema', request, result)
+                schema = document(result)
+        check_attributes(sheets, schema)
 
     def validate(main, plan):
         snapshot = inspect_native(args, main, project=True)
+        if contract:
+            from project_interface import check_constraints
+            check_constraints(main, contract, snapshot['instances'])
         reachable = local_project(main, snapshot, no_tunnels=True)
         check_nets(argparse.Namespace(**vars(args), strict=True), main, reachable, plan=plan,
                    main_elements=snapshot['elements'])
 
+    data = document(existing_file(args.spec))
+
+    def simulate(main):
+        from behavior_checks import run_behavior
+        if args.require_reachable and not any(sheet.get('behavior', {}).get('kind') == 'fsm'
+                                              for sheet in data['sheets'].values()):
+            raise ValueError('--require-reachable requires at least one FSM sheet.')
+        model_tool(args, 'preflight', main)
+        for name, sheet in data['sheets'].items():
+            if 'behavior' in sheet:
+                entry = result.setdefault('native_behavior', {}).setdefault(name, {})
+                java = [*java_command(java_bin(args), existing_file(args.jar), args.timeout), 'CLI']
+                run_behavior(java, main.parent/name, sheet['behavior'], args.timeout, entry,
+                             args.require_reachable and sheet['behavior']['kind'] == 'fsm')
+                entry['status'] = 'passed'
+
     output = absolute_path(args.out)
-    main = build_project(document(existing_file(args.spec)), output,
+    main = build_project(data, output,
                          lambda file, root: inspect_native(args, file, root=root),
-                         validate, lambda main: model_tool(args, 'preflight', main))
+                         validate, simulate, attributes,
+                         (lambda main: compare_interface(main, contract)) if args.interface else None,
+                         result, contract.get('constraints') if contract else None, args.optimize_layout)
+    for name, info in result['synthesis'].items():
+        print(f"{name}: synthesis {info['selected']}, rendered types {result['sheets'][name]['components']}.")
     print(f'Built editable ordinary-wire circuit: {output/main}')
 
 
@@ -473,9 +749,32 @@ def pad_svg_labels(path):
     path.write_bytes(doc.toxml(encoding='utf-8'))
 
 
-def verify(args, current=None):
+def verify(args, current=None, evidence=None):
+    start = monotonic()
+    targets = [absolute_path(path) for path in (args.report, args.trace_out, args.replay_out, args.svg_report) if path]
+    if len(set(targets)) != len(targets):
+        raise ValueError('Choose distinct output files for reports, traces and replay.')
+    report = new_json(args.report) if args.report else None
+    evidence = {} if evidence is None else evidence
+    evidence.update(circuit=Path(args.circuit).name, status='running', preflight='not requested',
+                    test_source=args.test_source)
+    try:
+        run_verification(args, current, evidence)
+        evidence['status'] = 'passed'
+    except (ValueError, OSError, KeyError, ET.ParseError, BadZipFile, subprocess.TimeoutExpired) as error:
+        evidence.update(status='failed', error=str(error))
+        raise
+    finally:
+        evidence['elapsed_seconds'] = round(monotonic()-start, 3)
+        if report:
+            save_new(report, evidence)
+            print(f'Verification report: {report}')
+    return evidence
+
+
+def run_verification(args, current, evidence):
     from project_files import require_assets, snapshot_assets
-    from test_tables import TABLE_SUFFIXES, run_table
+    from test_evidence import run_sources
 
     main = existing_file(args.circuit)
     tree = load_circuit(main)
@@ -517,35 +816,57 @@ def verify(args, current=None):
         reachable = local_project(main, current, args.no_tunnels)
     if args.plan:
         check_nets(args, main, reachable, main_elements=current.get('elements') if current else None)
+    if args.interface:
+        from project_interface import check_interface as compare_interface, check_constraints
+        contract = document(existing_file(args.interface))
+        compare_interface(main, contract)
+        if contract.get('constraints'):
+            if current is None or 'instances' not in current:
+                current = inspect_native(args, main, project=True)
+            evidence['constraints'] = check_constraints(main, contract, current['instances'])
+        evidence['interface'] = 'passed'
     if args.preflight:
+        evidence['preflight'] = 'failed'
+        from attribute_checks import check_xml_widths
+        for sheet in sorted(reachable or {main}):
+            check_xml_widths(tree if sheet == main else load_circuit(sheet), sheet.name)
         model_tool(args, 'preflight', main)
-    java = [java_bin(args), '-Djava.awt.headless=true', '-cp', str(existing_file(args.jar)), 'CLI']
+        evidence['preflight'] = 'passed'
+    java = [*java_command(java_bin(args), existing_file(args.jar), args.timeout), 'CLI']
     external = existing_file(args.tests) if args.tests else None
-    if external and external.suffix.lower() in TABLE_SUFFIXES:
-        run_table(java, main, external, args.timeout)
-        count = 1
-    elif not (args.assembly or args.reference) or external:
+    def native(path):
         tests = [*java, 'test', str(main), '-verbose']
-        if external:
-            tests.extend(['-tests', str(external)])
-        output = command(args, tests, main.parent,
-                         allow_empty_tests=bool((args.cycles or structure or args.baseline or args.peripherals or args.preflight or args.svg_report)
-                                                and not external))
-        count = len(re.findall(r'^.+: passed\s*$', output, re.MULTILINE))
-    else:
-        count = 0
-    if args.expect_tests is not None and count != args.expect_tests:
-        raise ValueError(f'Expected {args.expect_tests} passing test cases, found {count}.')
-    if args.cycles:
-        from cycle_tests import run_cycles
-        run_cycles(java, main, document(existing_file(args.cycles)), args.timeout)
+        if path:
+            tests.extend(['-tests', str(path)])
+        return command(args, tests, main.parent, encoding='utf-8')
+    if args.require_reachable and not args.behavior:
+        raise ValueError('--require-reachable needs --behavior with a state machine.')
+    try:
+        count = run_sources(args, main, tree, external, lambda p: document(existing_file(p)),
+                            evidence, java, native)
+    except ValueError:
+        mismatch = next((source['mismatch'] for source in evidence.get('sources', {}).values()
+                         if 'mismatch' in source), None)
+        if args.diagnose and mismatch:
+            try:
+                if current is None or 'elements' not in current:
+                    current = inspect_native(args, main, project=True)
+                evidence['fanin'] = fanin(args, main, current, mismatch['signal'])
+            except (ValueError, OSError, KeyError, ET.ParseError, subprocess.TimeoutExpired) as issue:
+                evidence['diagnostic_error'] = str(issue)
+                print(f'Fan-in unavailable: {issue}', file=sys.stderr)
+        raise
+
+    if scenario_count:
+        evidence['scenario'] = {'kind': 'assembly' if args.assembly else 'reference' if args.reference else 'peripherals',
+                                'status': 'failed'}
     if args.peripherals:
-        run_peripherals(args, main)
+        summary = run_peripherals(args, main)
     if args.reference:
         from reference_model import compile_reference, save_replay
         suite = compile_reference(existing_file(args.reference))
         replay = save_replay(main, suite, absolute_path(args.replay_out) if args.replay_out else None)
-        run_peripherals(args, main, spec=replay)
+        summary = run_peripherals(args, main, spec=replay)
     if args.assembly:
         from assemble import assemble_cases
 
@@ -554,8 +875,10 @@ def verify(args, current=None):
             suite = stage/'scenarios.json'
             write_json(suite, assemble_cases(main.parent, document(existing_file(args.assembly)), stage,
                                              args.customasm, args.timeout))
-            run_peripherals(args, main, spec=suite, program_root=stage)
+            summary = run_peripherals(args, main, spec=suite, program_root=stage)
         print('Assembly and Digital simulation passed.')
+    if scenario_count:
+        evidence['scenario'].update(status='passed', summary=summary.strip().splitlines())
     if args.svg:
         svg = absolute_path(args.svg)
         if svg.suffix.lower() != '.svg':
@@ -574,6 +897,8 @@ def verify(args, current=None):
                                str(absolute_path(args.svg_report))], main.parent, encoding='utf-8')
     if count:
         print(f'Digital validation passed ({count} test cases reported).')
+    elif args.behavior:
+        print('Digital validation passed (behavior, zero regular test cases).')
     elif args.cycles:
         print('Digital validation passed (cycle assertions, zero regular test cases).')
     elif scenario_count:
@@ -587,12 +912,10 @@ def run_peripherals(args, main, spec=None, program_root=None):
     if java_major(java, args.timeout) < 11:
         raise ValueError('Peripheral scenarios require a full JDK 11 or later. Set --java to its executable.')
     spec = spec or existing_file(args.peripherals)
-    runner = [java, '-Djava.awt.headless=true', '-Dfile.encoding=UTF-8', '-cp', str(existing_file(args.jar)),
-              str(SCRIPTS/'PeripheralTest.java'), str(main), str(spec)]
+    runner = [*helper_command(java, existing_file(args.jar), args.timeout, 'PeripheralTest'), str(main), str(spec)]
     program_args = [str(program_root)] if program_root is not None else []
     if not getattr(args, 'trace_out', None):
-        command(args, [*runner, *(['', *program_args] if program_args else [])], main.parent, encoding='utf-8')
-        return
+        return command(args, [*runner, *(['', *program_args] if program_args else [])], main.parent, encoding='utf-8')
     output = absolute_path(args.trace_out)
     if output.exists() or output.suffix.lower() != '.json' or not output.parent.is_dir():
         raise ValueError('Use a new .json output path for the trace.')
@@ -603,7 +926,7 @@ def run_peripherals(args, main, spec=None, program_root=None):
     with TemporaryDirectory(prefix='digital-trace-') as directory:
         staged = Path(directory)/'trace.json'
         try:
-            command(args, [*runner, str(staged), *program_args], main.parent, encoding='utf-8')
+            return command(args, [*runner, str(staged), *program_args], main.parent, encoding='utf-8')
         finally:
             if staged.is_file():
                 with output.open('xb') as stream:
@@ -714,25 +1037,53 @@ def route(args):
 def parser():
     root = argparse.ArgumentParser(description=__doc__)
     operations = root.add_subparsers(dest='operation', required=True)
-    for task in (verify, inspect, package, preflight, catalog, build, compare):
-        sub = operations.add_parser(task.__name__)
+    for task in (verify, inspect, package, preflight, catalog, build, compare, doctor, mutation_test, explain, timing):
+        sub = operations.add_parser(task.__name__.replace('_', '-'))
         if task is catalog:
             sub.add_argument('part', nargs='?', help='Exact Digital element type, or omit to list types')
             sub.add_argument('--root', default='.', help='Project directory for custom components')
             sub.add_argument('--out', help='Write native metadata to a new JSON file')
         elif task is build:
             sub.add_argument('spec', help='JSON sheets, components and named pin endpoints')
-        else:
+        elif task is not doctor:
             sub.add_argument('circuit')
         sub.add_argument('--jar', required=True)
-        sub.add_argument('--java', default='java')
+        sub.add_argument('--java', default=os.environ.get('DIGITAL_JAVA', 'java'))
         sub.add_argument('--nashorn', help='Use the legacy Nashorn inspector with the given JAR')
         sub.add_argument('--timeout', default=30, type=float)
         sub.set_defaults(run=task)
         if task is build:
             sub.add_argument('--out', required=True, help='New directory for finished .dig sheets')
+            sub.add_argument('--interface', help='Independent top-level port contract before and after routing')
+            sub.add_argument('--report', help='New JSON file for candidate costs and final ordinary wiring metrics')
+            sub.add_argument('--optimize-layout', action='store_true',
+                             help='Try up to four spacings, prioritizing crossings, bends and wire length')
+            sub.add_argument('--require-reachable', action='store_true', help='Reject unreachable specification states')
+        elif task is explain:
+            sub.add_argument('--output', help='Top-level Out label to trace upstream')
+            sub.add_argument('--stats', action='store_true', help='Also query Digital model statistics')
+            sub.add_argument('--limit', default=80, type=int, help='Maximum fan-in nodes')
+            sub.add_argument('--report', help='New JSON path for the summary and optional fan-in graph')
+        elif task is timing:
+            vectors = sub.add_mutually_exclusive_group(required=True)
+            vectors.add_argument('--tests', help='Literal vectors with explicit clock levels')
+            vectors.add_argument('--cycles', help='Clocked phase assertions')
+            sub.add_argument('--report', required=True, help='New JSON result for drives, changes and settled values')
+            sub.add_argument('--vcd', help='New waveform file with synthetic microstep times')
+            sub.add_argument('--watch', action='append', default=[], help='Watch for glitches, repeat. Default: outputs')
+            sub.add_argument('--fail-on-glitch', action='store_true', help='Reject multiple per-bit changes after initialization')
+        elif task is mutation_test:
+            vectors = sub.add_mutually_exclusive_group(required=True)
+            vectors.add_argument('--tests', help='Literal table expected to pass on the original')
+            vectors.add_argument('--cycles', help='Clocked checks expected to pass on the original')
+            sub.add_argument('--report', required=True, help='New JSON file for variants and detection evidence')
+            sub.add_argument('--limit', default=12, type=int, help='Maximum single-change variants, 1..256')
+            sub.add_argument('--suggest', action='store_true', help='Try binary witness generation for survivors')
+            sub.add_argument('--require-all', action='store_true', help='Fail on any omitted or surviving variant')
         elif task is compare:
             sub.add_argument('candidate', help='Circuit to compare to the first circuit')
+            sub.add_argument('--report', help='New JSON with structural changes and comparison domain')
+            sub.add_argument('--structure-only', action='store_true', help='Compare resolved sheets without simulation')
             sub.add_argument('--clock', help='Single clock for bounded sequential comparison')
             sub.add_argument('--reset', help='Synchronous reset input pulsed for one initial cycle')
             sub.add_argument('--reset-level', type=int, choices=(0, 1), default=1)
@@ -740,6 +1091,8 @@ def parser():
             sub.add_argument('--replay-out', help='New peripheral scenario file on the first difference')
         elif task is package:
             sub.add_argument('--out', required=True)
+            sub.add_argument('--suite', help='Rerun the named suite on extracted sheets, including the main sheet')
+            sub.add_argument('--suite-report', help='New JSON file for the extraction suite results')
             sub.add_argument('--preflight-sheets', action='store_true',
                              help='Open every packaged .dig independently on clean extraction (JDK 11+)')
             sub.add_argument('--startup-test', help='Run peripheral scenarios on the clean extraction using its own firmware')
@@ -747,6 +1100,16 @@ def parser():
         elif task is inspect:
             sub.add_argument('--out', required=True)
         elif task is verify:
+            sub.add_argument('--report', help='New JSON file with source selection, coverage and failures')
+            sub.add_argument('--diagnose', action='store_true', help='Trace the first failing output back through native nets')
+            sub.add_argument('--test-source', choices=('auto', 'embedded', 'external', 'both'), default='auto',
+                             help='auto preserves Digital external-test replacement semantics')
+            sub.add_argument('--require-output', action='append', default=[], help='Require a literal/cycle check for this Out')
+            sub.add_argument('--require-all-outputs', action='store_true', help='Require at least one assertion for each Out')
+            sub.add_argument('--require-complete', action='store_true', help='Require binary vectors for each required Out')
+            sub.add_argument('--interface', help='Independent port contract, checked before simulation')
+            sub.add_argument('--behavior', help='Truth or registered FSM JSON or a build specification with main behavior')
+            sub.add_argument('--require-reachable', action='store_true', help='Reject unreachable specification states')
             sub.add_argument('--local-project', action='store_true')
             sub.add_argument('--no-tunnels', action='store_true')
             sub.add_argument('--expect-tests', type=int)
@@ -768,14 +1131,18 @@ def parser():
     sub.add_argument('suite')
     sub.add_argument('--cache', help='Directory for local successful check records')
     sub.add_argument('--full', action='store_true', help='Execute even previously successful checks')
+    sub.add_argument('--report', help='New JSON file for per-sheet evidence, including cache reuse')
+    sub.add_argument('--test-source', choices=('auto', 'embedded', 'external', 'both'), help='Default test source for jobs')
+    sub.add_argument('--require-all-outputs', action='store_true', help='Default output policy for jobs')
     sub.add_argument('--jar', required=True)
-    sub.add_argument('--java', default='java')
+    sub.add_argument('--java', default=os.environ.get('DIGITAL_JAVA', 'java'))
     sub.add_argument('--timeout', default=30, type=float)
     sub.set_defaults(run=verify_suite, nashorn=None)
     sub = operations.add_parser('read-spec', help='Extract specification text, formulas and tables')
     sub.add_argument('spec')
     sub.add_argument('--out', help='Write the extracted text as UTF-8')
-    sub.add_argument('--ocr', choices=('missing', 'all'), help='OCR only image-only PDF pages or every PDF page')
+    sub.add_argument('--requirements-out', help='New JSON index of requirements to review with source lines and bus hints')
+    sub.add_argument('--ocr', choices=('missing', 'sparse', 'all'), help='OCR empty, low-text (<60 letters/digits), or all pages')
     sub.add_argument('--ocr-lang', default='eng', help='Installed Tesseract language, e.g. eng+chi_sim')
     sub.add_argument('--timeout', type=float, default=60)
     sub.set_defaults(run=read_spec)
@@ -802,7 +1169,7 @@ def parser():
     sub.add_argument('candidate')
     sub.add_argument('--allow-attribute', action='append', default=[], help='Allow LABEL.ATTRIBUTE or #INDEX.ATTRIBUTE')
     sub.add_argument('--jar', required=True)
-    sub.add_argument('--java', default='java')
+    sub.add_argument('--java', default=os.environ.get('DIGITAL_JAVA', 'java'))
     sub.add_argument('--nashorn')
     sub.add_argument('--timeout', default=30, type=float)
     sub.set_defaults(run=template_check)
@@ -823,7 +1190,7 @@ def parser():
     sub.add_argument('--net', action='append', default=[], help='Add or extend only this net, preserving its existing path')
     sub.add_argument('--replace-net', action='append', default=[], help='Reroute only this net from scratch')
     sub.add_argument('--jar', help='Digital.jar for native readback when editing existing wires')
-    sub.add_argument('--java', default='java')
+    sub.add_argument('--java', default=os.environ.get('DIGITAL_JAVA', 'java'))
     sub.add_argument('--nashorn')
     sub.add_argument('--timeout', default=30, type=float)
     sub.set_defaults(run=route)

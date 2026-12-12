@@ -95,7 +95,8 @@ async def mcp_smoke(folder, java, jar):
     from mcp import ClientSession, StdioServerParameters
     from mcp.client.stdio import stdio_client
 
-    env = {key: os.environ[key] for key in ('PYTHONPATH', 'PYTHONDONTWRITEBYTECODE') if key in os.environ}
+    env = {key: os.environ[key] for key in ('PYTHONPATH', 'PYTHONDONTWRITEBYTECODE', 'DIGITAL_ISOLATED_PREFS')
+           if key in os.environ}
     parameters = StdioServerParameters(command=sys.executable, env=env,
         args=[str(SCRIPTS/'mcp_server.py'), '--root', str(folder), '--jar', str(jar), '--java', java,
               '--call-timeout', '45'])
@@ -104,7 +105,8 @@ async def mcp_smoke(folder, java, jar):
             await session.initialize()
             assert {tool.name for tool in (await session.list_tools()).tools} == {
                 'read_spec', 'check_interface', 'inspect', 'catalog', 'build', 'preflight', 'package', 'route',
-                'verify', 'compare', 'verify_suite', 'template_check', 'check_submission'}
+                'verify', 'compare', 'verify_suite', 'template_check', 'check_submission',
+                'doctor', 'explain', 'timing', 'mutation_test'}
             (folder/'spec.md').write_text('Compute A AND B.', encoding='utf-8')
             (folder/'vectors.txt').write_text('A B Y\n0 1 0\n1 1 1\n', encoding='utf-8')
             (folder/'contract.json').write_text('{"required":["and_gate.dig","vectors.txt"]}', encoding='utf-8')
@@ -125,6 +127,8 @@ async def mcp_smoke(folder, java, jar):
                             'expect_tests': 1, 'svg': 'and_gate.svg', 'strict': True, 'cycles': 'cycles.json',
                             'baseline': 'pins.json'}),
                 ('verify', {'circuit': 'and_gate.dig', 'tests': 'vectors.txt', 'expect_tests': 1}),
+                ('verify', {'circuit': 'and_gate.dig', 'tests': 'vectors.txt', 'expect_tests': 2,
+                            'test_source': 'both', 'require_all_outputs': True, 'report': 'evidence.json'}),
                 ('verify', {'circuit': 'and_gate.dig', 'reference': 'reference.json', 'replay_out': 'replay.json'}),
                 ('verify', {'circuit': 'and_gate.dig', 'peripherals': 'replay.json'}),
                 ('preflight', {'circuit': 'and_gate.dig'}),
@@ -141,6 +145,9 @@ async def mcp_smoke(folder, java, jar):
                 print(f'MCP {operation}: passed')
             outside = await session.call_tool('inspect', {'circuit': '../outside.dig', 'output': 'outside.json'})
             assert outside.isError and 'project root' in str(outside.content), outside.content
+    evidence = json.loads((folder/'evidence.json').read_text(encoding='utf-8'))
+    assert evidence['sources']['embedded']['status'] == evidence['sources']['external']['status'] == 'passed'
+    assert evidence['coverage']['assertions'] == {'Y': 2}
     assert json.loads((folder/'routing.json').read_text())['nets']['Y']['zones'] == ['logic', 'output']
     assert ET.parse(folder/'revised.dig').find('./wires/wire') is not None
     check_outputs(folder)

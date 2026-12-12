@@ -57,30 +57,101 @@ def build_server(root, jar, java, nashorn, timeout, customasm=None):
         return run('catalog', args)
 
     @mcp.tool()
-    def build(spec: str, output: str) -> dict[str, str]:
-        """Create editable ordinary-wire Digital sheets from named components and pin endpoints."""
-        return run('build', [project_path(spec), '--out', project_path(output), *engine])
+    def doctor() -> dict[str, str]:
+        """Check the configured Java, Digital revision, optional tools and headless catalog."""
+        return run('doctor', engine)
+
+    @mcp.tool()
+    def build(spec: str, output: str, interface: str | None = None, report: str | None = None,
+              require_reachable: bool = False, optimize_layout: bool = False) -> dict[str, str]:
+        """Build editable Digital sheets from components or truth/FSM tables and check an independent contract."""
+        args = [project_path(spec), '--out', project_path(output), *engine]
+        for flag, value in [('--interface', interface), ('--report', report)]:
+            if value is not None:
+                args.extend([flag, project_path(value)])
+        if require_reachable:
+            args.append('--require-reachable')
+        if optimize_layout:
+            args.append('--optimize-layout')
+        return run('build', args)
+
+    @mcp.tool()
+    def explain(circuit: str, output: str | None = None, stats: bool = False,
+                limit: int = 80, report: str | None = None) -> dict[str, str]:
+        """Summarize ports and hierarchy, optionally trace upstream from one output label."""
+        args = [project_path(circuit), *engine, '--limit', str(limit)]
+        if output is not None:
+            args.append(f'--output={output}')
+        if report is not None:
+            args.extend(['--report', project_path(report)])
+        if stats:
+            args.append('--stats')
+        return run('explain', args)
+
+    def stimuli(circuit, report, tests, cycles):
+        args = [project_path(circuit), *engine, '--report', project_path(report)]
+        for flag, value in [('--tests', tests), ('--cycles', cycles)]:
+            if value is not None:
+                args.extend([flag, project_path(value)])
+        return args
+
+    @mcp.tool()
+    def mutation_test(circuit: str, report: str, tests: str | None = None, cycles: str | None = None,
+                      limit: int = 12, suggest: bool = False, require_all: bool = False) -> dict[str, str]:
+        """Check whether a literal table or cycle assertions detect selected faults on temporary copies."""
+        args = [*stimuli(circuit, report, tests, cycles), '--limit', str(limit)]
+        if suggest:
+            args.append('--suggest')
+        if require_all:
+            args.append('--require-all')
+        return run('mutation-test', args)
+
+    @mcp.tool()
+    def timing(circuit: str, report: str, tests: str | None = None, cycles: str | None = None,
+               watch: list[str] | None = None, vcd: str | None = None,
+               fail_on_glitch: bool = False) -> dict[str, str]:
+        """Observe Digital microsteps between explicit drives, check settled outputs and optionally export VCD."""
+        args = stimuli(circuit, report, tests, cycles)
+        for name in watch or []:
+            args.append(f'--watch={name}')
+        if vcd is not None:
+            args.extend(['--vcd', project_path(vcd)])
+        if fail_on_glitch:
+            args.append('--fail-on-glitch')
+        return run('timing', args)
 
     @mcp.tool()
     def compare(reference: str, candidate: str, clock: str | None = None, reset: str | None = None,
-                depth: int = 1, reset_level: int = 1, replay_out: str | None = None) -> dict[str, str]:
-        """Compare native circuits exhaustively over the requested binary inputs and clock depth."""
+                depth: int = 1, reset_level: int = 1, replay_out: str | None = None,
+                report: str | None = None, structure_only: bool = False) -> dict[str, str]:
+        """Compare native circuits over a bounded domain or list only structural and geometric differences."""
         args = [project_path(reference), project_path(candidate), '--depth', str(depth), '--reset-level', str(reset_level)]
         for flag, value in [('--clock', clock), ('--reset', reset)]:
             if value is not None:
                 args.extend([flag, value])
         if replay_out is not None:
             args.extend(['--replay-out', project_path(replay_out)])
+        if report is not None:
+            args.extend(['--report', project_path(report)])
+        if structure_only:
+            args.append('--structure-only')
         return run('compare', [*args, *engine])
 
     @mcp.tool()
-    def verify_suite(suite: str, cache: str | None = None, full: bool = False) -> dict[str, str]:
+    def verify_suite(suite: str, cache: str | None = None, full: bool = False, report: str | None = None,
+                     test_source: str | None = None, require_all_outputs: bool = False) -> dict[str, str]:
         """Run per-sheet vectors or cycles, optionally reusing verified dependency closures."""
         args = [project_path(suite), '--java', java, '--jar', str(jar)]
         if cache is not None:
             args.extend(['--cache', project_path(cache)])
         if full:
             args.append('--full')
+        if report is not None:
+            args.extend(['--report', project_path(report)])
+        if test_source is not None:
+            args.append(f'--test-source={test_source}')
+        if require_all_outputs:
+            args.append('--require-all-outputs')
         return run('verify-suite', args)
 
     @mcp.tool()
@@ -90,25 +161,32 @@ def build_server(root, jar, java, nashorn, timeout, customasm=None):
 
     @mcp.tool()
     def package(circuit: str, output: str, include: list[str] | None = None,
-                startup_test: str | None = None, preflight_sheets: bool = False) -> dict[str, str]:
+                startup_test: str | None = None, preflight_sheets: bool = False,
+                suite: str | None = None, suite_report: str | None = None) -> dict[str, str]:
         """Archive resolved files and optionally check each extracted sheet or run a packaged firmware scenario."""
         args = [project_path(circuit), *engine, '--out', project_path(output)]
         if startup_test is not None:
             args.extend(['--startup-test', project_path(startup_test)])
         if preflight_sheets:
             args.append('--preflight-sheets')
+        for flag, value in [('--suite', suite), ('--suite-report', suite_report)]:
+            if value is not None:
+                args.extend([flag, project_path(value)])
         for path in include or []:
             args.extend(['--include', path])
         return run('package', args)
 
     @mcp.tool()
-    def read_spec(spec: str, output: str | None = None, ocr: str | None = None, ocr_lang: str = 'eng') -> dict[str, str]:
-        """Read text, PowerPoint, Word or PDF; optionally OCR missing or all PDF pages."""
+    def read_spec(spec: str, output: str | None = None, ocr: str | None = None, ocr_lang: str = 'eng',
+                  requirements_out: str | None = None) -> dict[str, str]:
+        """Extract text and optional review candidates. PDF OCR modes include missing, sparse and all."""
         args = [project_path(spec)]
         if ocr is not None:
             args.extend(['--ocr', ocr, '--ocr-lang', ocr_lang])
         if output is not None:
             args.extend(['--out', project_path(output)])
+        if requirements_out is not None:
+            args.extend(['--requirements-out', project_path(requirements_out)])
         return run('read-spec', args)
 
     @mcp.tool()
@@ -181,13 +259,17 @@ def build_server(root, jar, java, nashorn, timeout, customasm=None):
                peripherals: str | None = None, preflight: bool = False,
                trace_out: str | None = None, assembly: str | None = None,
                reference: str | None = None, replay_out: str | None = None,
-               svg_report: str | None = None) -> dict[str, str]:
+               svg_report: str | None = None, interface: str | None = None, behavior: str | None = None,
+               report: str | None = None, test_source: str = 'auto', require_output: list[str] | None = None,
+               require_all_outputs: bool = False, require_complete: bool = False,
+               require_reachable: bool = False, diagnose: bool = False) -> dict[str, str]:
         """Run tests, processor or peripheral scenarios, and optional project structure checks."""
         args = [project_path(circuit), *engine]
         for flag, path in [('--plan', plan), ('--tests', tests), ('--svg', svg), ('--cycles', cycles),
                            ('--baseline', baseline), ('--peripherals', peripherals), ('--trace-out', trace_out),
                            ('--assembly', assembly), ('--reference', reference), ('--replay-out', replay_out),
-                           ('--svg-report', svg_report)]:
+                           ('--svg-report', svg_report), ('--interface', interface), ('--behavior', behavior),
+                           ('--report', report)]:
             if path is not None:
                 args.extend([flag, project_path(path)])
         if assembly is not None:
@@ -204,6 +286,13 @@ def build_server(root, jar, java, nashorn, timeout, customasm=None):
             args.append('--strict')
         if preflight:
             args.append('--preflight')
+        args.append(f'--test-source={test_source}')
+        for name in require_output or []:
+            args.append(f'--require-output={name}')
+        for flag, value in [('--require-all-outputs', require_all_outputs), ('--require-complete', require_complete),
+                            ('--require-reachable', require_reachable), ('--diagnose', diagnose)]:
+            if value:
+                args.append(flag)
         return run('verify', args)
 
     return mcp
@@ -213,7 +302,7 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--root', required=True, type=Path, help='Project directory for tool path arguments')
     parser.add_argument('--jar', required=True, type=Path)
-    parser.add_argument('--java', default='java')
+    parser.add_argument('--java', default=os.environ.get('DIGITAL_JAVA', 'java'))
     parser.add_argument('--nashorn', type=Path, help='Optional Java 8 Nashorn JAR')
     parser.add_argument('--call-timeout', type=float, default=180)
     parser.add_argument('--customasm', help='Enable assembly of trusted sources and their includes using this executable')

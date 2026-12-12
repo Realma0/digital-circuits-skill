@@ -1,5 +1,7 @@
 # 规格读取、接口核对和文本测试
 
+表头可直接使用 `C_{i-1}`、`~OE`、`1A`、中文和 `P<Q` 等真实标签。避免空白、控制字符、`#` 或开头的 `/`。物理脚号使用原生测试语法。`check-interface` 只核对端口和表头。用 `build --interface` 或 `verify --interface` 执行结构约束。两套测试都要验时选 `--test-source both`。见[需求关联与逐输出验收](evidence.zh-CN.md)。
+
 [English](requirements.md)
 
 以下命令从技能目录运行，使用 Python 3.9 或更新版本。仿真还需要 Java 和 Digital.jar。

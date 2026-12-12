@@ -1,5 +1,7 @@
 # Behavioral construction and delivery checks
 
+Use `build --report` to see which implementation was chosen. Use `verify --behavior` with an independent table and `--require-reachable` for full declared-state reachability. [Selection, evidence and clean extraction](evidence.md) describes the synthesis modes and per-job controls.
+
 These commands run from the skill directory with a full JDK 11+. Select its executable with `--java` if needed.
 
 ## Build a truth table or state machine
@@ -59,4 +61,4 @@ python scripts/digital_project.py verify-suite suite.json --cache .digital-cache
 python scripts/digital_project.py verify-suite suite.json --cache .digital-cache --full --jar Digital.jar
 ```
 
-Paths are relative to the suite. Each check runs native preflight and one literal vector table or cycle sequence. Independent checks continue after a failure. The summary counts runs, reused passes and failures. Reuse tracks the sheet, resolved dependencies and assets, candidate filenames, test contents, verifier and Java/Digital runtime. Checks with stock library dependencies, external HDL, embedded test programs or unsupported components always run. Use a local cache for repeated work and `--full` to rerun every check.
+Paths are relative to the suite. Each check runs native preflight with a literal table, a cycle sequence, a behavior table or an explicit embedded test. Independent checks continue after a failure. The summary counts runs, reused passes and failures. Reuse tracks the sheet, resolved dependencies and assets, candidate filenames, test contents, verifier and Java/Digital runtime. Checks with stock library dependencies, external HDL, embedded test programs or unsupported components always run. Use a local cache for repeated work and `--full` to rerun every check.

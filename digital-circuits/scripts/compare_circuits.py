@@ -3,7 +3,7 @@
 from test_tables import PORT_TYPES, test_ports
 
 COMBINATIONAL = set('In Out Const Ground VDD And NAnd Or NOr XOr XNOr Not Multiplexer Demultiplexer '
-                    'Decoder Splitter Add Sub Mul Comparator Driver DriverInvSel Tunnel Testcase Led'.split())
+                    'Decoder Splitter Add Sub Mul Comparator Driver DriverInvSel Tunnel Testcase LED Text Rectangle'.split())
 SEQUENTIAL = set('Clock Register D_FF Counter CounterPreset'.split())
 
 

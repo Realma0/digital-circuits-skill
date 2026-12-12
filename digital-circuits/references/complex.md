@@ -1,5 +1,7 @@
 # Complex circuit checks
 
+Use `timing --cycles` on explicit stimuli to record Digital microsteps and export a VCD. See [microstep interpretation](evidence.md) before drawing conclusions about pulses or glitches.
+
 ## Cover all connections
 
 `verify main.dig --jar Digital.jar --plan plan.json --strict` follows every local subcircuit from the main sheet. Give each reachable file one entry. A sheet without pins may use an empty list. Include every native pin, even unused comparator outputs. An intentionally open pin has an explicit declaration such as `{"element":11,"pin":">","net":null}`. The verifier rejects a wire on that pin, an omitted pin or sheet, and a named net without a second planned pin. Derive expected connections from the design brief. Copying actual net IDs into the plan would hide design errors. Ordinary partial plans still work without `--strict`.

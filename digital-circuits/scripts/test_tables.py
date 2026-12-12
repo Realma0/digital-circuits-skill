@@ -10,9 +10,38 @@ from xml.etree import ElementTree as ET
 
 PORT_TYPES = {'In': 'input', 'Clock': 'input', 'Out': 'output'}
 TABLE_SUFFIXES = {'.txt', '.tsv', '.csv'}
-SIGNAL = re.compile(r'[^\W\d][\w-]*')
+# Test headers use Digital's simpleIdent, not the expression lexer. A leading
+# slash is reserved by TestExecutor for physical pin-number lookup.
+SIGNAL = re.compile(r'(?!/)[^\s#\x00-\x1f\x7f]+')
 NUMBER = re.compile(r'(?:[0-9]+|0[xX][0-9a-fA-F]+|0[bB][01]+)')
 CELLS = re.compile(r'E:\s*(\S+)\s*/\s*F:\s*(\S+)|(\S+)')
+
+
+class Mismatch(ValueError):
+    """A checked output differs. Keep it distinct from a load/timeout/parser failure."""
+
+    def __init__(self, message, **detail):
+        super().__init__(message)
+        # Digital's verbose report prints observed numeric cells in hexadecimal.
+        expected, observed = str(detail.get('expected')), str(detail.get('observed'))
+        if expected.isdigit() and re.fullmatch(r'(?:0[xX])?[a-fA-F0-9]+', observed):
+            delta = int(expected) ^ int(observed, 16)
+            detail['differing_bits'] = [i for i in range(delta.bit_length()) if delta & (1 << i)]
+        self.detail = detail
+
+
+def test_inventory(tree):
+    active = []
+    disabled = 0
+    for element in tree.findall('./visualElements/visualElement'):
+        if element.findtext('elementName') != 'Testcase':
+            continue
+        attrs = {e[0].text: e[1].text for e in element.findall('elementAttributes/entry') if len(e) == 2}
+        if (attrs.get('enabled') or 'true').lower() == 'false':
+            disabled += 1
+        else:
+            active.append(attrs.get('Label') or 'unnamed')
+    return {'enabled': len(active), 'disabled': disabled, 'labels': active}
 
 
 def test_ports(circuit):
@@ -46,8 +75,9 @@ def read_table(path):
     if not entries:
         raise ValueError(f'{path.name}: expected a header and at least one test row.')
     header_line, columns = entries[0]
-    if any(not SIGNAL.fullmatch(name) for name in columns) or len(set(columns)) != len(columns):
-        raise ValueError(f'{path.name}:{header_line}: expected distinct Digital signal names in the header.')
+    if not columns or any(not SIGNAL.fullmatch(name) for name in columns) or len(set(columns)) != len(columns):
+        raise ValueError(f'{path.name}:{header_line}: expected distinct Digital signal names in the header. '
+                         'Avoid whitespace, # or leading / in literal labels. Use a native test for pin numbers.')
     if len(entries) < 2:
         raise ValueError(f'{path.name}: expected at least one test row.')
     return header_line, columns, entries[1:]
@@ -141,15 +171,59 @@ def run_native(java, main, columns, rows, case, timeout):
     return None
 
 
-def run_table(java, main, path, timeout):
-    columns, lines, rows = compile_table(path, main)
+def locate_mismatch(error, java, main, columns, rows, case, timeout):
+    """Locate the first failed row beyond the native verbose print limit via full-prefix replay."""
+    fault = first_mismatch(error, columns)
+    if not fault or fault[0] < 1024:
+        return fault
+    low, high = 1024, len(rows)
+    unknown = (len(rows), *fault[1:])
+    if high <= low or high > 65536:
+        return unknown
+    # Preserve all prior inputs, reset and clock edges in every attempt.
+    # Never infer an index from a timeout, a parser failure or an inconsistent replay.
+    def prefix(size):
+        failure = run_native(java, main, columns, rows[:size], case, timeout)
+        if failure is None:
+            return False
+        return first_mismatch(failure, columns)
+    try:
+        if prefix(low) is not False:
+            return unknown
+        while high > low+1:
+            mid = (high+low)//2
+            outcome = prefix(mid)
+            if outcome is False:
+                low = mid
+            elif outcome and outcome[1:] == fault[1:]:
+                high = mid
+            else:
+                return unknown
+        check = prefix(high)
+        if check and check[1:] == fault[1:]:
+            print(f'Located row {high} by replaying the stimulus from the start.')
+            return high-1, *fault[1:]
+    except (OSError, subprocess.TimeoutExpired):
+        pass
+    return unknown
+
+
+def run_table(java, main, path, timeout, compiled=None):
+    columns, lines, rows = compiled or compile_table(path, main)
     error = run_native(java, main, columns, rows, 'Imported test table', timeout)
     if error is not None:
-        failure = first_mismatch(error, columns)
+        failure = locate_mismatch(error, java, main, columns, rows, 'Imported test table', timeout)
         if failure is not None:
             row, col, observed = failure
             if row < len(rows):
-                raise ValueError(f'{path.name}:{lines[row]}: {columns[col]} expected {rows[row][col]}, '
-                                 f'observed {observed} (Digital hex or logic state).')
+                ports = test_ports(main)
+                stimulus = {name: rows[row][i] for i, name in enumerate(columns) if ports[name][0][0] != 'Out'}
+                raise Mismatch(f'{path.name}:{lines[row]}: {columns[col]} expected {rows[row][col]}, '
+                               f'observed {observed} (Digital hex or logic state). Inputs {stimulus}.',
+                               row=row+1, line=lines[row], signal=columns[col], expected=rows[row][col],
+                               observed=observed, inputs=stimulus)
+            raise Mismatch(f'{path.name}: {columns[col]} failed beyond Digital’s 1024-row display limit. '
+                           'Reduce the test or replay a shorter prefix for an exact line.',
+                           signal=columns[col], observed=observed)
         raise ValueError(f'{path.name}: Digital could not complete the test table.\n{error.strip()}')
     print(f'{path.name}: {len(rows)} test rows passed.')

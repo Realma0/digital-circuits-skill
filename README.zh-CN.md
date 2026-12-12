@@ -6,6 +6,10 @@
 
 ## 能做什么
 
+**0.8.0** 的 `verify` 会列出实际运行的测试和检查过的输出。用 `--test-source both` 同时运行内嵌和外部测试。验证文本向量时，加上 `--require-all-outputs` 就能发现漏测的进位或借位。[半加器练习](digital-circuits/references/evidence.zh-CN.md)演示了如何复现漏检、跨子图追踪输出，并从交付 ZIP 解压后重新验收。
+
+新增的 `doctor`、`explain`、`mutation-test` 和 `timing` 命令也可通过 MCP 调用。时序工具会记录 Digital 仿真微步并导出 VCD 波形，不能据此推算真实器件延迟。
+
 从二进制真值表或状态转移表生成电路，自动找出可重放的行为差异，检查最终 SVG 并复用已通过的分图测试。见[示例与适用范围](digital-circuits/references/behavior.zh-CN.md)。
 
 - 读取 PPTX、DOCX 和 PDF 规格，保留幻灯片或页码，支持扫描 PDF 的 OCR。布线前对照规格接口、测试表头和现有端口。
@@ -70,6 +74,8 @@ python digital-circuits/scripts/mcp_server.py --root C:/project --jar C:/Digital
 宿主配置示例见 [MCP 配置说明](digital-circuits/references/workflow.zh-CN.md#mcp-配置)。
 
 ## 实测案例
+
+执行 `python digital-circuits/scripts/selftest.py` 进行离线自测。加 `--exhaustive` 可穷举一至四输入的全部布尔函数。使用完整 JDK 11+ 时，加 `--jar path/to/Digital.jar` 可运行原生电路示例，确认测试能检出特意引入的故障。
 
 [建图回归](tests/priority.py) 穷举生成的分层减法器的全部 256 组输入，并验证电气故障、干净解压后的启动固件与 Digital 安装库依赖。
 

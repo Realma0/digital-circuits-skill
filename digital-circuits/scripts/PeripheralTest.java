@@ -1,6 +1,8 @@
 import de.neemann.digital.cli.CircuitLoader;
 import de.neemann.digital.FileLocator;
 import de.neemann.digital.core.Model;
+import de.neemann.digital.core.ErrorDetector;
+import de.neemann.digital.core.ModelEventType;
 import de.neemann.digital.core.Node;
 import de.neemann.digital.core.ObservableValue;
 import de.neemann.digital.core.Signal;
@@ -357,15 +359,27 @@ public final class PeripheralTest {
         private final JSONObject when;
         private final List<BooleanSupplier> trigger = new ArrayList<>();
         private final JSONArray expected;
+        private final JSONArray windows;
         private long samples;
         private int seen;
 
         Events(Model model, JSONObject rule) {
-            fields(rule, Set.of("name", "phase", "when", "expect"));
+            fields(rule, Set.of("name", "phase", "when", "expect", "windows"));
             name = rule.getString("name");
             phase = rule.has("phase") ? rule.getString("phase") : "before";
             when = rule.getJSONObject("when");
             expected = rule.getJSONArray("expect");
+            windows = rule.has("windows") ? rule.getJSONArray("windows") : null;
+            if (windows != null) {
+                require(windows.length() == expected.length(),
+                        "Provide one [earliest, latest] tick window per expected event for " + name + ".");
+                for (int i = 0; i < windows.length(); i++) {
+                    JSONArray w = windows.getJSONArray(i);
+                    require(w.length() == 2, "Expected two tick bounds for " + name + ".");
+                    int first = integer(w.get(0), "Earliest tick"), last = integer(w.get(1), "Latest tick");
+                    require(first > 0 && first <= last, "Use 1-based, inclusive ordered tick bounds for " + name + ".");
+                }
+            }
             require(PHASES.contains(phase) && when.length() > 0, "Invalid event phase or empty trigger for '" + name + "'.");
             for (String label : new java.util.TreeSet<>(when.keySet()))
                 trigger.add(signalCheck(signal(model, label), when.get(label), label));
@@ -375,6 +389,9 @@ public final class PeripheralTest {
             if (!phase.equals(phaseNow))
                 return 0;
             samples++;
+            if (windows != null && seen < expected.length() && tick > windows.getJSONArray(seen).getInt(1))
+                throw new IllegalArgumentException("Tick " + tick + " " + phase + ", event '" + name + "' #"
+                        + (seen + 1) + " missed tick window " + windows.getJSONArray(seen) + ".");
             for (BooleanSupplier condition : trigger)
                 if (!condition.getAsBoolean())
                     return 0;
@@ -387,6 +404,9 @@ public final class PeripheralTest {
                 throw new IllegalArgumentException(location + ": unexpected extra event at sample " + samples
                         + ". Expected end of stream, observed " + values + ".");
             }
+            if (windows != null)
+                require(tick >= windows.getJSONArray(seen).getInt(0),
+                        location + " occurred before tick window " + windows.getJSONArray(seen) + ".");
             return 1 + checkSignals(model, expected.getJSONObject(seen++), location);
         }
 
@@ -476,6 +496,8 @@ public final class PeripheralTest {
             VisualElement rom = prepareRom(loader, program);
             ModelCreator creator = new ModelCreator(loader.getCircuit(), loader.getLibrary());
             model = creator.createModel(false);
+            ErrorDetector errors = new ErrorDetector();
+            model.addObserver(errors);
             KeyQueue keys = new KeyQueue();
             Keyboard keyboard = spec.has("keyboard") ? (Keyboard) element(creator, Keyboard.class,
                     spec.getString("keyboard"), false).getElement() : null;
@@ -507,6 +529,7 @@ public final class PeripheralTest {
             }
             trace = new Trace(model, spec.has("trace") ? spec.getJSONArray("trace") : null, capture);
             model.init(false);
+            errors.check();
             for (; index < steps.length(); index++) {
                 JSONObject step = steps.getJSONObject(index);
                 fields(step, STEP_FIELDS);
@@ -526,6 +549,7 @@ public final class PeripheralTest {
                     }
                 }
                 model.doStep(false);
+                errors.check();
                 int ticks = integer(step.has("ticks") ? step.get("ticks") : 0, "Clock ticks");
                 JSONObject phases = step.has("phases") ? step.getJSONObject("phases") : new JSONObject();
                 fields(phases, PHASES);
@@ -546,6 +570,7 @@ public final class PeripheralTest {
                     clock = clock(model, spec.has("clock") ? spec.getString("clock") : null);
                     clock.setBool(false);
                     model.doStep(false);
+                    errors.check();
                 }
                 trace.sample(index + 1, elapsedTicks, "inputs");
                 for (DriverRule rule : drivers)
@@ -557,10 +582,12 @@ public final class PeripheralTest {
                     checked += checkPhase(model, phases, events, drivers, "before", elapsedTicks);
                     clock.setBool(true);
                     model.doStep(false);
+                    errors.check();
                     trace.sample(index + 1, elapsedTicks, "rising");
                     checked += checkPhase(model, phases, events, drivers, "rising", elapsedTicks);
                     clock.setBool(false);
                     model.doStep(false);
+                    errors.check();
                     trace.sample(index + 1, elapsedTicks, "falling");
                     checked += checkPhase(model, phases, events, drivers, "falling", elapsedTicks);
                 }
@@ -723,7 +750,88 @@ public final class PeripheralTest {
                 + ", outputs " + config.getJSONArray("trace") + ".");
     }
 
+    /** An explicit drive starts a new observation interval, even if the values are unchanged. */
+    private static final class Waves {
+        private final Map<String, ObservableValue> probes = new LinkedHashMap<>();
+        private final Map<String, String> previous = new LinkedHashMap<>();
+        private final JSONArray samples = new JSONArray();
+        private int step;
+        private int total;
+
+        void sample(boolean micro) {
+            if (micro)
+                step++;
+            JSONObject changed = new JSONObject();
+            for (Map.Entry<String, ObservableValue> probe : probes.entrySet()) {
+                String name = probe.getKey(), bits = bitString(probe.getValue());
+                if (!bits.equals(previous.put(name, bits)))
+                    changed.put(name, bits);
+            }
+            if (changed.length() != 0) {
+                require(++total <= 100000, "More than 100000 changed samples. Shorten the stimulus.");
+                samples.put(new JSONObject().put("step", step).put("changes", changed));
+            }
+        }
+    }
+
+    private static void timing(String circuit, JSONObject spec, Path output) throws Exception {
+        CircuitLoader loader = new CircuitLoader(circuit);
+        Model model = new ModelCreator(loader.getCircuit(), loader.getLibrary()).createModel(false);
+        try {
+            ErrorDetector errors = new ErrorDetector();
+            model.addObserver(errors);
+            model.setRecoverFromOscillation(false);
+            var attrs = loader.getCircuit().getAttributes();
+            if (attrs.get(Keys.PRELOAD_PROGRAM)) {
+                var file = new FileLocator(attrs.get(Keys.PROGRAM_TO_PRELOAD))
+                        .setBaseFile(Path.of(circuit).toFile()).locate();
+                new ProgramMemoryLoader(file, attrs.get(Keys.BIG_ENDIAN_SETTING)).preInit(model);
+            }
+            model.init(false);
+            errors.check();
+            Map<String, ObservableValue> inputs = new LinkedHashMap<>();
+            JSONObject types = spec.getJSONObject("inputs");
+            for (String name : types.keySet())
+                inputs.put(name, types.getString(name).equals("Clock") ? clock(model, name)
+                        : select(model.getInputs(), name, Signal::getName, "input").getValue());
+            Waves waves = new Waves();
+            JSONArray watch = spec.getJSONArray("probe");
+            for (int i = 0; i < watch.length(); i++) {
+                String name = watch.getString(i);
+                waves.probes.put(name, inputs.containsKey(name) ? inputs.get(name) : signal(model, name));
+            }
+            model.addObserver(event -> waves.sample(true), ModelEventType.MICROSTEP);
+            JSONArray stimuli = spec.getJSONArray("stimuli"), intervals = new JSONArray();
+            for (int row = 0; row < stimuli.length(); row++) {
+                JSONObject drive = stimuli.getJSONObject(row);
+                waves.step = 0;
+                int start = waves.samples.length();
+                for (var pair : inputs.entrySet()) {
+                    String value = drive.getString(pair.getKey());
+                    if (value.equals("Z"))
+                        pair.getValue().setToHighZ();
+                    else
+                        pair.getValue().setValue(Long.parseUnsignedLong(value));
+                }
+                waves.sample(false);
+                model.doStep(false);
+                errors.check();
+                waves.sample(false);
+                intervals.put(new JSONObject().put("start", start).put("end", waves.samples.length())
+                        .put("steps", waves.step));
+            }
+            Files.writeString(output, new JSONObject().put("samples", waves.samples)
+                    .put("intervals", intervals).toString());
+        } finally {
+            model.close();
+        }
+    }
+
     public static void main(String[] args) throws Exception {
+        if (args[0].equals("--timing")) {
+            timing(args[1], new JSONObject(Files.readString(Path.of(args[2]))), Path.of(args[3]));
+            return;
+        }
         if (args[0].equals("--compare")) {
             compare(args[1], args[2], new JSONObject(Files.readString(Path.of(args[3]))), Path.of(args[4]));
             return;

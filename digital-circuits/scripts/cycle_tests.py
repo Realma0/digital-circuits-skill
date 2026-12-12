@@ -1,6 +1,6 @@
 """Compile single-clock assertions to a native Digital test and locate its first failing edge."""
 
-from test_tables import PORT_TYPES, SIGNAL, first_mismatch, run_native, test_ports
+from test_tables import Mismatch, PORT_TYPES, SIGNAL, locate_mismatch, run_native, test_ports
 
 
 PHASES = [('before', 0), ('rising', 1), ('falling', 0)]
@@ -68,17 +68,22 @@ def compile_rows(spec, circuit):
     return columns, rows
 
 
-def run_cycles(java, main, spec, timeout):
-    columns, rows = compile_rows(spec, main)
+def run_cycles(java, main, spec, timeout, compiled=None):
+    columns, rows = compiled or compile_rows(spec, main)
     error = run_native(java, main, columns, rows, CASE, timeout)
     if error is not None:
-        failure = first_mismatch(error, columns)
+        failure = locate_mismatch(error, java, main, columns, rows, CASE, timeout)
         if failure is not None:
             row, col, observed = failure
             if row < len(rows):
                 phase = PHASES[row % 3][0]
-                raise ValueError(f'Cycle {row // 3 + 1} {phase}: {columns[col]} expected {rows[row][col]}, '
-                                 f'observed {observed} (Digital hex or logic state).')
+                inputs = dict(zip(columns[:len(spec['inputs'])+1], rows[row]))
+                raise Mismatch(f'Cycle {row // 3 + 1} {phase}: {columns[col]} expected {rows[row][col]}, '
+                               f'observed {observed} (Digital hex or logic state). Inputs {inputs}.',
+                               row=row+1, cycle=row//3+1, phase=phase, signal=columns[col],
+                               expected=rows[row][col], observed=observed, inputs=inputs)
+            raise Mismatch(f'{columns[col]} failed beyond Digital’s 1024-row display limit.',
+                           signal=columns[col], observed=observed)
         raise ValueError('Digital could not complete the cycle assertions.\n' + error.strip())
     output_count = len(spec['outputs'])
     assertions = sum(value != 'X' for row in rows for value in row[-output_count:])

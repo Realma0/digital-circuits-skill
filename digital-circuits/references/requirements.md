@@ -1,5 +1,7 @@
 # Specifications, interfaces and test tables
 
+Literal headers support exact Digital label spelling including `C_{i-1}`, `~OE`, `1A`, Unicode and `P<Q`. Avoid whitespace, control characters, `#` and leading `/`. Pin numbers need native test syntax. `check-interface` checks only port declarations and headers. Use `build --interface` or `verify --interface` to enforce structural constraints, and `--test-source both` when embedded and external tests both count. See [source links and output coverage](evidence.md).
+
 [简体中文](requirements.zh-CN.md)
 
 Run these commands from the skill folder with Python 3.9 or later. Only simulation needs Java and Digital.jar.

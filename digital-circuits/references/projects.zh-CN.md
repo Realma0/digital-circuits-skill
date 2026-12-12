@@ -1,5 +1,17 @@
 # 工程打包和外设测试
 
+用 `package --suite suite.json --suite-report extracted.json` 在 ZIP 发布前对实际解压出的图纸重跑测试。清单必须包含入口图，图纸和预期文件的路径规则见[解压重验](evidence.zh-CN.md)。
+
+## 检查提交文件名和内容
+
+若作业要求 `lab.zip` 根目录只能有两张图，保存下面的 `submission.json`。`archive_pattern` 是匹配完整文件名的正则表达式，`required` 为必交文件，`allowed` 是允许的额外文件。
+
+```json
+{"archive_pattern":"lab\\.zip","required":["main.dig","half.dig"],"allowed":[]}
+```
+
+执行 `python scripts/digital_project.py check-submission lab.zip --contract submission.json`。再查看解压重验报告中的输入组合数和每个输出的断言数。`--expect-tests 1` 只要求有一个通过的测试用例，一份含八条输入向量的文本表也只算一个用例。
+
 [English](projects.md)
 
 ## 检查和打包工程

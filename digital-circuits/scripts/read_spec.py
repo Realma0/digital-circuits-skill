@@ -1,6 +1,7 @@
 """Read specification text with slide, table, and equation context."""
 
 import posixpath
+import re
 import shutil
 import subprocess
 from pathlib import Path
@@ -47,6 +48,17 @@ def equation(node):
         return ''
     if node.tag == M + 't':
         return node.text or ''
+    if node.tag in {M+'bar', M+'acc'}:
+        body = equation(node.find(M+'e'))
+        mark = node.find(f'{M}accPr/{M}chr')
+        pos = node.find(f'{M}barPr/{M}pos')
+        if node.tag == M+'bar':
+            name = 'underline' if pos is not None and pos.get(M+'val') == 'bot' else 'overline'
+        elif mark is not None and mark.get(M+'val') in ('\u0305', '\u00af', '\u0304'):
+            name = 'overline'
+        else:
+            name = 'accent-review'
+        return f'{name}({body})'
     pattern = MATH_LAYOUTS.get(node.tag)
     if pattern:
         return pattern.format(**{name: equation(node.find(M + name)) for name in ('num', 'den', 'e', 'sub', 'sup')})
@@ -62,6 +74,13 @@ def equation(node):
 
 
 def inline(node):
+    if node.tag == A+'r':
+        props = node.find(A+'rPr')
+        body = ''.join(inline(child) for child in node)
+        baseline = props.get('baseline', '0').rstrip('%') if props is not None else '0'
+        if body and re.fullmatch(r'[+-]?\d+(?:\.\d+)?', baseline) and float(baseline) != 0:
+            return ('^' if float(baseline) > 0 else '_') + '(' + body + ')'
+        return body
     if node.tag == A + 't':
         return node.text or ''
     if node.tag == A + 'br':
@@ -108,6 +127,11 @@ def word_inline(node):
         return ''
     if node.tag == W + 't':
         return node.text or ''
+    if node.tag == W+'r':
+        align = node.find(f'{W}rPr/{W}vertAlign')
+        text = ''.join(word_inline(child) for child in node)
+        marker = {'superscript': '^', 'subscript': '_'}.get(align.get(W+'val')) if align is not None else None
+        return f'{marker}({text})' if marker and text else text
     if node.tag == W + 'tab':
         return '\t'
     if node.tag in {W + 'br', W + 'cr'}:
@@ -201,12 +225,54 @@ def pdf_document(path, ocr, language, timeout):
     output = []
     for number, page in enumerate(pdf_pages(path, timeout), 1):
         section = f'## Page {number}'
-        if ocr == 'all' or (ocr == 'missing' and not page.strip()):
-            page = ocr_page(path, number, language, timeout)
+        sparse = ocr == 'sparse' and sum(c.isalnum() for c in page) < 60
+        if ocr == 'all' or (ocr == 'missing' and not page.strip()) or sparse:
+            recovered = ocr_page(path, number, language, timeout)
+            page = page.rstrip() + '\n[OCR supplement]\n' + recovered if sparse and page.strip() else recovered
             section += ' (OCR)'
         text = page.strip('\r\n')
         output.append(f'{section}\n' + (text if text.strip() else '[No text recovered. Review the page image or use OCR.]'))
     return '\n\n'.join(output) + '\n'
+
+
+TOPICS = {
+    'interface': r'输入|输出|端口|引脚|位宽|总线|输入端|输出端|\b(in|out|inputs?|outputs?|pins?|bits?|bus|ports?)\b|\[\s*\d+\s*:\s*\d+\s*\]',
+    'order': r'高位|低位|大端|小端|位序|\b(MSB|LSB|endian)\b|\[\s*\d+\s*:\s*\d+\s*\]',
+    'timing': r'上升沿|下降沿|同步|异步|时钟|复位|有效|清零|优先|周期|延迟|拍|rising|falling|reset|clock|\b(clk|rst|enable|edge|cycles?|latency)\b|active[ -]?(high|low)',
+    'restriction': r'只能|仅用|只用|不得|不允许|必须|禁止|最多|至少|限制|不能使用|隧道|普通导线|\b(only|forbid\w*|must|without|at most|at least|tunnels?)\b',
+    'acceptance': r'评分|得分|[0-9]\s*分|测试|提交|文件名|命名|验收|真值|状态|\.dig\b|\.zip\b|test|rubric|points?|truth table|state|deliver',
+    'review_visual': r'overline|accent-review|review (the )?original|OCR|[↑↓↔→←]|[¬~]|反相|取反|图示|如下图|见图|如图|合并',
+}
+
+
+def requirement_candidates(text, filename):
+    """Index evidence; ambiguous prose is never converted into an executable specification."""
+    items, section, table = [], filename, False
+    for number, raw in enumerate(text.splitlines(), 1):
+        line = raw.strip()
+        if not line:
+            continue
+        if line.startswith('## '):
+            section = line[3:]
+            table = False
+        if line == 'Table:':
+            table = True
+            continue
+        topics = [tag for tag, pattern in TOPICS.items() if re.search(pattern, line, re.IGNORECASE)]
+        if table and re.match(r'Row \d+ \|', line):
+            topics.append('table')
+        else:
+            table = False
+        if not topics:
+            continue
+        item = {'id': f'R{number:04d}', 'section': section, 'extracted_line': number,
+                'topics': topics, 'quote': line, 'status': 'review'}
+        ranges = [{'name': name, 'left': int(a), 'right': int(b), 'bits': abs(int(a)-int(b))+1}
+                  for name, a, b in re.findall(r'([^\W\d]\w*)\s*\[\s*(\d{1,4})\s*:\s*(\d{1,4})\s*\]', line)]
+        if ranges:
+            item['bus_hints'] = ranges
+        items.append(item)
+    return {'source': filename, 'kind': 'review_candidates', 'items': items}
 
 
 def read_spec(path, ocr=None, ocr_language='eng', timeout=60):

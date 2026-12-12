@@ -5,11 +5,13 @@ from contextlib import ExitStack
 from pathlib import Path
 from statistics import median
 from tempfile import TemporaryDirectory
+from time import monotonic
 from unicodedata import combining, east_asian_width
 from xml.etree import ElementTree as ET
 import re
 
-from wire_router import route_plan
+from wire_router import route_plan, Unroutable
+from attribute_checks import ENUM_TAGS
 
 
 ID = re.compile(r'[A-Za-z_][A-Za-z_0-9-]*')
@@ -24,9 +26,12 @@ def attribute(entries, key, value):
     if type(value) is bool:
         ET.SubElement(entry, 'boolean').text = str(value).lower()
     elif type(value) is int:
-        ET.SubElement(entry, 'long' if key == 'Value' else 'int').text = str(value)
+        wide = key in ('Value', 'Default')
+        ET.SubElement(entry, 'long' if wide else 'int').text = str(value if not wide or value < 2**63 else value - 2**64)
+    elif key == 'Testdata' and isinstance(value, str):
+        ET.SubElement(ET.SubElement(entry, 'testData'), 'dataString').text = value.rstrip() + '\n'
     elif isinstance(value, str):
-        ET.SubElement(entry, 'string').text = value
+        ET.SubElement(entry, ENUM_TAGS.get(key, 'string')).text = value
     elif isinstance(value, dict) and set(value) == {'file'} and isinstance(value['file'], str):
         ET.SubElement(entry, 'file').text = value['file']
     elif isinstance(value, dict) and set(value) == {'rotation'} and type(value['rotation']) is int:
@@ -35,7 +40,8 @@ def attribute(entries, key, value):
         ET.SubElement(entry, 'rotation', rotation=str(value['rotation']))
     elif (isinstance(value, dict) and set(value) <= {'value', 'z'} and type(value.get('value')) is int
           and type(value.get('z', False)) is bool):
-        ET.SubElement(entry, 'value', v=str(value['value']), z=str(value.get('z', False)).lower())
+        raw = value['value']
+        ET.SubElement(entry, 'value', v=str(raw if raw < 2**63 else raw - 2**64), z=str(value.get('z', False)).lower())
     else:
         raise ValueError(f'Unsupported Digital attribute {key!r}: {value!r}.')
 
@@ -60,7 +66,7 @@ def circuit_tree(parts, symbol_width=None):
     return ET.ElementTree(root), positions, wires
 
 
-def design(data):
+def design(data, synthesis=None, constraints=None):
     sheets = data.get('sheets') if isinstance(data, dict) else None
     main = data.get('main') if isinstance(data, dict) else None
     if not isinstance(sheets, dict) or not isinstance(main, str) or main not in sheets or set(data) != {'main', 'sheets'}:
@@ -71,13 +77,25 @@ def design(data):
     for name, sheet in sheets.items():
         if isinstance(sheet, dict) and 'behavior' in sheet:
             from behavior import synthesize
-            if sheet.keys() - {'behavior', 'partition', 'symbol_width', 'allowed_types'}:
+            if sheet.keys() - {'behavior', 'partition', 'symbol_width', 'allowed_types', 'synthesis'}:
                 raise ValueError(f'{name}: behavior defines the components, nets and open pins.')
             try:
-                generated = synthesize(sheet['behavior'])
+                policy = sheet.get('synthesis', 'mux' if 'partition' in sheet else 'auto')
+                allowed = sheet.get('allowed_types')
+                if constraints:
+                    from logic_synthesis import NATIVE
+                    usable = set(constraints.get('allowed_types', NATIVE | {'Register'})) | {'In', 'Out'}
+                    usable -= set(constraints.get('forbidden_types', []))
+                    if allowed is not None:
+                        if not isinstance(allowed, list) or any(not isinstance(k, str) for k in allowed):
+                            raise ValueError('Invalid allowed_types.')
+                        usable.intersection_update(allowed)
+                    allowed = sorted(usable)
+                generated = synthesize(sheet['behavior'], policy, allowed,
+                                       synthesis.setdefault(name, {}) if synthesis is not None else None)
             except ValueError as error:
                 raise ValueError(f'{name}: {error}') from error
-            sheet = sheets[name] = {**generated, **{k: v for k, v in sheet.items() if k != 'behavior'}}
+            sheet = sheets[name] = {**generated, **{k: v for k, v in sheet.items() if k not in ('behavior', 'synthesis')}}
         required = {'components', 'nets'}
         if (not isinstance(sheet, dict) or not required <= sheet.keys()
                 or sheet.keys() - required - {'open', 'allowed_types', 'partition', 'symbol_width'}):
@@ -201,7 +219,7 @@ def align_columns(members, layers, parts, elements, groups, result, place_column
                     place_column(column)
 
 
-def layout(components, elements, groups):
+def layout(components, elements, groups, horizontal=160, vertical=80):
     names, parts = list(components), list(components.values())
     parents = defaultdict(set)
     for group in groups:
@@ -251,7 +269,7 @@ def layout(components, elements, groups):
                             and center + ymax - py + GRID * 2 >= top and center + ymin - py - GRID * 2 <= bottom):
                         center = grid(bottom + GRID * 2 + 1 + py - ymin)
                 result[i] = [anchor, center]
-            y = center + element['max'][1] - element['pos'][1] + 80
+            y = center + element['max'][1] - element['pos'][1] + vertical
 
     x = 100
     for column, items in sorted(members.items()):
@@ -259,7 +277,7 @@ def layout(components, elements, groups):
         right = max(elements[i]['max'][0] - elements[i]['pos'][0] for i in items)
         anchor = anchors[column] = grid(x + max(left, 0))
         place_column(column)
-        x = anchor + max(right, 0) + 160
+        x = anchor + max(right, 0) + horizontal
     # Use point-to-point signal flow to align components. Shared controls and
     # feedback should not pull otherwise independent data paths out of order.
     align_columns(members, layers, parts, elements, groups, result, place_column)
@@ -307,13 +325,77 @@ def write_layouts(stage, sheets):
     return circuits
 
 
-def build_project(data, output, inspect, check_nets, preflight):
-    main, sheets = design(data)
+def place_and_route(sheet, elements, positions, groups, names, explore, report):
+    """Preserve explicit placements and pin order. Compare only geometrically routed candidates."""
+    def move(placement):
+        for record, position, (x, y) in zip(elements, positions, placement):
+            dx, dy = x - record['pos'][0], y - record['pos'][1]
+            for point in (record['pos'], record['min'], record['max'], *record.get('visual_bounds', ()),
+                          *(p['pos'] for p in record['pins'])):
+                point[0] += dx
+                point[1] += dy
+            position.attrib.update(x=str(x), y=str(y))
+
+    connected = [item for group in groups for item in group]
+    for spec, record, pin in connected:
+        spec.setdefault('exit', escape(record, pin))
+    routed = [(spec, part, pin, f'{names[spec["element"]]}.{pin["name"]}') for spec, part, pin in connected]
+    trials, attempted, best, error = [], set(), None, None
+    report['layout_trials'] = trials
+    options = [(160, 80), (220, 120), (320, 180)]
+    if explore:
+        options.insert(1, (120, 80))
+    for hgap, vgap in options:
+        placement = layout(sheet['components'], elements, groups, hgap, vgap)
+        key = tuple(map(tuple, placement))
+        if key in attempted:
+            continue
+        attempted.add(key)
+        move(placement)
+        trial = {'spacing': [hgap, vgap]}
+        trials.append(trial)
+        try:
+            segments, crosses, bends, length = route_plan(elements, routed, GRID, []) if routed else ([], 0, 0, 0)
+        except ValueError as e:
+            if not isinstance(e, Unroutable) and not any(msg in str(e) for msg in
+                    ('the pin exit is blocked', 'overlaps another planned pin')):
+                raise
+            trial.update(status='blocked', error=str(e))
+            error = e
+            continue
+        trial.update(status='routed', crossings=crosses, bends=bends, length=length, segments=len(segments))
+        score = (crosses, bends, length, len(segments))
+        if best is None or score < best[0]:
+            best = (score, placement, segments, trial)
+        if not explore:
+            break
+    if best is None:
+        raise ValueError(f'No route after {len(trials)} distinct placements. {error}') from error
+    _, placement, segments, chosen = best
+    move(placement)
+    report.update({k: v for k, v in chosen.items() if k != 'status'})
+    return segments, connected
+
+
+def build_project(data, output, inspect, check_nets, preflight, validate_attributes=None, interface=None,
+                  report=None, constraints=None, optimize_layout=False):
+    summary = {} if report is None else report
+    stages = summary.setdefault('stage_seconds', {})
+    start = monotonic()
+    main, sheets = design(data, summary.setdefault('synthesis', {}), constraints)
+    stages['design'] = round(monotonic()-start, 4)
+    summary.update(main=main, sheets={})
     if output.exists() or not output.parent.is_dir():
         raise ValueError('Use a new output directory under an existing parent directory.')
+    if validate_attributes:
+        start = monotonic()
+        validate_attributes(sheets)
+        stages['attribute_validation'] = round(monotonic()-start, 4)
     with TemporaryDirectory(prefix='digital-build-', dir=output.parent) as directory:
         stage = Path(directory).resolve()
         circuits = write_layouts(stage, sheets)
+        if interface:
+            interface(stage/main)
         if any('partition' in sheet for sheet in sheets.values()):
             from partition import split
             expanded = {}
@@ -337,23 +419,16 @@ def build_project(data, output, inspect, check_nets, preflight):
             tree, positions, wires = circuits[name]
             sheet = sheets[name]
             names = list(sheet['components'])
+            from collections import Counter
+            info = summary['sheets'][name] = {
+                'components': dict(Counter(p['type'] for p in sheet['components'].values())), 'grid': GRID}
+            start = monotonic()
             final = inspect(stage/name, stage)['elements']
             groups, opens = terminals(sheet, names, final, name)
-            placement = layout(sheet['components'], final, groups)
-            for record, position, (x, y) in zip(final, positions, placement):
-                # Translation preserves native geometry, including rotated and child pins.
-                dx, dy = x - record['pos'][0], y - record['pos'][1]
-                for point in (record['pos'], record['min'], record['max'], *record.get('visual_bounds', ()),
-                              *(p['pos'] for p in record['pins'])):
-                    point[0] += dx
-                    point[1] += dy
-                position.attrib.update(x=str(x), y=str(y))
-            connected = [item for group in groups for item in group]
-            for spec, record, pin in connected:
-                spec.setdefault('exit', escape(record, pin))
-            routed = [(spec, part, pin, f'{names[spec["element"]]}.{pin["name"]}')
-                      for spec, part, pin in connected]
-            segments = route_plan(final, routed, GRID, [])[0] if routed else []
+            info.update(nets=len(groups), open_pins=len(opens), inspect_seconds=round(monotonic()-start, 4))
+            start = monotonic()
+            segments, connected = place_and_route(sheet, final, positions, groups, names, optimize_layout, info)
+            info['layout_route_seconds'] = round(monotonic()-start, 4)
             for a, b in segments:
                 wire = ET.SubElement(wires, 'wire')
                 for tag, (x, y) in [('p1', a), ('p2', b)]:
@@ -361,8 +436,14 @@ def build_project(data, output, inspect, check_nets, preflight):
             ET.indent(tree, space='  ')
             tree.write(stage/name, encoding='utf-8', xml_declaration=True)
             plan[name] = [spec for spec, _, _ in connected + opens]
+        start = monotonic()
         check_nets(stage/main, plan)
+        if interface:
+            interface(stage/main)
+        stages['native_readback'] = round(monotonic()-start, 4)
+        start = monotonic()
         preflight(stage/main)
+        stages['model_and_tests'] = round(monotonic()-start, 4)
         with ExitStack() as rollback:
             output.mkdir()
             rollback.callback(output.rmdir)

@@ -1,5 +1,7 @@
 # Edit an existing Digital project
 
+Use `compare --structure-only --report changes.json` to separate component, native connectivity and geometry changes. Omit `--structure-only` to also run finite behavioral comparison. See [diagnostic limits](evidence.md).
+
 ## Select instances by label
 
 Give repeated components a unique Digital `Label` on each sheet. Use that label in `instance` instead of the zero-based `element` index in a wiring-plan row. The label survives moving, inserting and reordering components. Duplicate or missing labels produce an error. Keep the label on the same instance, and optionally use `kind` to confirm its type. To distinguish duplicate pin names on a symbol, `position` still checks absolute pin coordinates.

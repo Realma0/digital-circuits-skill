@@ -3,11 +3,12 @@
 from itertools import product
 
 from build_circuit import ID
+from test_tables import SIGNAL
 
 
 def names(values, label):
     if (not isinstance(values, list) or not values
-            or any(not isinstance(v, str) or not ID.fullmatch(v) for v in values)
+            or any(not isinstance(v, str) or not SIGNAL.fullmatch(v) for v in values)
             or len(set(values)) != len(values)):
         raise ValueError(f'{label} must list distinct identifier names.')
     return values
@@ -61,8 +62,49 @@ def binary(value, size, alphabet='01'):
     return isinstance(value, str) and len(value) == size and all(bit in alphabet for bit in value)
 
 
-def synthesize(spec):
+def synthesize(spec, strategy='auto', allowed=None, report=None):
     inputs, outputs, states, words, rows = expand(spec)
+    if strategy not in ('auto', 'gates', 'ordered-mux', 'mux'):
+        raise ValueError('synthesis must be auto, gates, ordered-mux or mux.')
+    if allowed is not None and (not isinstance(allowed, list) or not all(isinstance(t, str) for t in allowed)):
+        raise ValueError('allowed_types must be a list of Digital type names.')
+    fsm = spec['kind'] == 'fsm'
+    ports = inputs + outputs + ([spec['clock'], spec['reset']['port']] if fsm else [])
+    labels = {}
+    for i, name in enumerate(ports):
+        if not ID.fullmatch(name):
+            key = f'port__{i}'
+            while key in ports or key in labels.values():
+                key += '_'
+            labels[name] = key
+    def rename(n):
+        return labels.get(n, n)
+    inputs, outputs = list(map(rename, inputs)), list(map(rename, outputs))
+    if fsm:
+        if strategy not in ('auto', 'mux'):
+            raise ValueError('A registered FSM supports auto or mux synthesis.')
+        spec = {**spec, 'clock': rename(spec['clock']),
+                'reset': {**spec['reset'], 'port': rename(spec['reset']['port'])}}
+    if fsm or strategy == 'mux':
+        result = legacy(spec, inputs, outputs, states, words, rows)
+        if allowed is not None:
+            blocked = sorted({p['type'] for p in result['components'].values()} - set(allowed))
+            if blocked:
+                raise ValueError(f'This mapping uses disallowed type(s) {blocked}. Check synthesis and allowed_types.')
+        if report is not None:
+            report.update(strategy='mux', selected='registered' if fsm else 'declared order')
+    else:
+        from logic_synthesis import optimize
+        columns = [''.join(rows[None, w][1]['out'][i] for w in words) for i in range(len(outputs))]
+        result = optimize(inputs, outputs, columns, strategy, allowed, report)
+    for name, key in labels.items():
+        result['components'][key]['attributes'] = {'Label': name}
+    if report is not None and labels:
+        report['external_labels'] = {v: k for k, v in labels.items()}
+    return result
+
+
+def legacy(spec, inputs, outputs, states, words, rows):
     parts, loads, shared = {}, {}, {}
     fsm = spec['kind'] == 'fsm'
     pins = inputs + ([spec['clock'], spec['reset']['port']] if fsm else [])

@@ -1,5 +1,7 @@
 # Functional partitions, reference models and shared buses
 
+For a response deadline use `read_latency` with FIFO `read_valid` or `windows` for ordered records. Without a window the event stream checks count and order. See [timing examples](evidence.md).
+
 ## Generate a hierarchy
 
 In a normal build spec, add `"partition":{"groups":{"control":["decode","enable"]},"widths":{"payload":8}}` to a sheet. Explicit groups take priority. With the default `auto: true`, names such as `fifo__pointer` and `fifo__store` select the same child. The builder also detects separate connected logic regions after excluding interface and already grouped components. A single undivided region can stay flat. Use meaningful group names for repeated functional units. Set `auto: false` to extract only the named groups.

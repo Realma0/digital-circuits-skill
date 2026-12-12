@@ -1,5 +1,7 @@
 # 编辑已有 Digital 工程
 
+用 `compare --structure-only --report changes.json` 分开查看元件、原生网络和图面变化。去掉 `--structure-only` 可同时进行有界行为比较。见[改动分析](evidence.zh-CN.md)。
+
 ## 用标签定位实例
 
 在同一张图内给重复元件填写不同的 Digital `Label`。接线计划用 `instance` 引用该标签，也支持旧的 `element` 序号。移动、插入或重排元件之后，原标签仍指向原实例。标签重复或找不到时会报错。可加 `kind` 核对类型。同一元件有重名引脚时，`position` 仍按引脚的绝对坐标区分。

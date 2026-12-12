@@ -1,5 +1,7 @@
 # 按元件和端口生成电路
 
+属性名区分大小写，例如应使用 `Bits`。`catalog` 提供原生类型、范围和枚举。遇到当前无法直接生成的复杂属性，保留原图配置。`--interface`、`--optimize-layout`、`--report` 见[接口约束与布局选择](evidence.zh-CN.md)。
+
 [English and JSON example](build.md)
 
 使用完整的 JDK 11 或更新版本。在 Skill 目录运行，或填写脚本的绝对路径。

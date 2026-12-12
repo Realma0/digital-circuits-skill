@@ -1,5 +1,7 @@
 # 复杂电路验收
 
+用 `timing --cycles` 记录显式激励下的 Digital 微步变化并导出 VCD。判读毛刺前请看[仿真微步的含义](evidence.zh-CN.md)。
+
 ## 查漏接和误接
 
 运行 `verify main.dig --jar Digital.jar --plan plan.json --strict`。从主文件能访问的每个本地子图都要在计划中出现一次。无引脚的图可以写空数组。按设计意图列出每个原生引脚，例如比较器未用的输出写成 `{"element":11,"pin":">","net":null}`。该脚实际有导线、遗漏引脚或子图、命名网络只有一个计划引脚，都会报错。期望接线应来自设计要求，直接复制实际网表会掩盖设计错误。局部编辑仍可用原有的 `verify --plan`。

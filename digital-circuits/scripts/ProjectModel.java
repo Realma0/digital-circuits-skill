@@ -2,6 +2,8 @@ import de.neemann.digital.cli.CircuitLoader;
 import de.neemann.digital.core.Model;
 import de.neemann.digital.core.element.ElementAttributes;
 import de.neemann.digital.core.element.Keys;
+import de.neemann.digital.core.element.Key;
+import de.neemann.digital.core.element.ElementTypeDescription;
 import de.neemann.digital.draw.elements.Circuit;
 import de.neemann.digital.draw.elements.Pin;
 import de.neemann.digital.draw.elements.VisualElement;
@@ -28,6 +30,41 @@ public final class ProjectModel {
     private static final Set<String> ORDINARY = Set.of("Clock", "Const", "And", "NAnd", "Or", "NOr",
             "XOr", "XNOr", "Not", "Add", "Sub", "Mul", "Register", "Counter", "Comparator", "BarrelShifter");
 
+    private static JSONObject attributes(ElementTypeDescription part) {
+        JSONObject fields = new JSONObject();
+        for (var key : part.getAttributeList()) {
+            Object value = key.getDefault();
+            Object display = value instanceof Number || value instanceof Boolean || value instanceof String
+                    ? value : value instanceof Enum ? ((Enum<?>) value).name() : JSONObject.NULL;
+            JSONObject field = new JSONObject().put("type", key.getValueClass().getSimpleName())
+                    .put("default", display);
+            if (key instanceof Key.KeyInteger) {
+                var numeric = (Key.KeyInteger) key;
+                field.put("min", numeric.getMin()).put("max", numeric.getMax());
+            }
+            if (key instanceof Key.KeyEnum) {
+                JSONArray choices = new JSONArray();
+                for (var choice : ((Key.KeyEnum<?>) key).getValues())
+                    choices.put(choice.name());
+                field.put("choices", choices);
+            }
+            fields.put(key.getKey(), field);
+        }
+        return fields;
+    }
+
+    private static void schema(String request, String output) throws Exception {
+        ElementLibrary library = new ElementLibrary();
+        library.setRootFilePath(Path.of(request).getParent().toFile());
+        JSONObject types = new JSONObject();
+        JSONArray names = new JSONArray(Files.readString(Path.of(request)));
+        for (int i = 0; i < names.length(); i++) {
+            String type = names.getString(i);
+            types.put(type, attributes(library.getElementType(type)));
+        }
+        Files.writeString(Path.of(output), types.toString());
+    }
+
     private static void catalog(String type, File root, String output) throws Exception {
         ElementLibrary library = new ElementLibrary();
         library.setRootFilePath(root);
@@ -41,14 +78,7 @@ public final class ProjectModel {
         } else {
             var part = library.getElementType(type);
             var element = new VisualElement(type).setShapeFactory(shapes);
-            var fields = new JSONObject();
-            for (var key : part.getAttributeList()) {
-                Object value = key.getDefault();
-                Object display = value instanceof Number || value instanceof Boolean || value instanceof String
-                        ? value : value instanceof Enum ? ((Enum<?>) value).name() : JSONObject.NULL;
-                fields.put(key.getKey(), new JSONObject().put("type", key.getValueClass().getSimpleName())
-                        .put("default", display));
-            }
+            var fields = attributes(part);
             JSONArray pins = new JSONArray();
             for (Pin pin : element.getPins())
                 pins.put(new JSONObject().put("name", pin.getName()).put("direction", pin.getDirection().toString())
@@ -163,6 +193,8 @@ public final class ProjectModel {
         try {
             if (args[0].equals("catalog"))
                 catalog(args[1], new File(args[2]), args[3]);
+            else if (args[0].equals("schema"))
+                schema(args[1], args[2]);
             else if (args[0].equals("preflight-sheets"))
                 preflightSheets(Path.of(args[1]).toAbsolutePath());
             else

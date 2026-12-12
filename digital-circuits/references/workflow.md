@@ -1,8 +1,10 @@
 # Digital workflow and commands
 
+Start with `doctor --jar PATH`. The executable priority is `--java`, `DIGITAL_JAVA`, then `java` on PATH. If Windows preferences initialization fails, set `$env:DIGITAL_ISOLATED_PREFS = "1"` for this process with a full JDK. This uses in-memory defaults. Keep a per-command `--timeout`. For MCP additions and a reproducible lab see [evidence](evidence.md).
+
 [简体中文](workflow.zh-CN.md)
 
-Run the paths below from the skill folder. Use Python 3.9+ and a local Digital.jar. Digital v0.31 is the reference version. `--java` can point to a specific `java` executable. Native inspection uses a full JDK 11+ in source-file mode or Java 8 Nashorn. If Java 8 is behind a launcher shim, pass the real executable or set `--nashorn` to the legacy JAR.
+Run the paths below from the skill folder. Use Python 3.9+ and a local Digital.jar. Digital v0.31 is the reference version. `--java` can point to a specific `java` executable. Native inspection uses a full JDK 11+ with temporary helper classes or Java 8 Nashorn. If Java 8 is behind a launcher shim, pass the real executable or set `--nashorn` to the legacy JAR.
 
 ## Verify an existing project
 
@@ -12,7 +14,6 @@ python scripts/digital_project.py verify /project/main.dig --jar /Digital/Digita
 
 `--no-tunnels` checks the main file and its reachable local subcircuits. `--local-project` checks local references. Use `--expect-tests N` for a known number of passing test cases, and `--tests` for a separate Digital test circuit or a [literal test table](requirements.md#run-literal-vectors). The basic simulation command also works directly as `java -cp /Digital/Digital.jar CLI test /project/main.dig -verbose`.
 
-On a Windows environment where `java -version` works but Digital times out during Java preferences initialization, test the command in the regular local environment with the permissions provided by the host. Use `--timeout` for the per-command time limit.
 
 ## Inspect, route, and compare
 

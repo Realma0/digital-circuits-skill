@@ -1,6 +1,8 @@
 # 行为建图与交付验收
 
-以下命令在技能目录运行，使用完整 JDK 11+。默认命令名为 `java`，可用 `--java` 指定路径。
+用 `build --report` 查看实际选中的方案，用 `verify --behavior` 对照独立规格。对状态机加 `--require-reachable` 可要求所有声明状态可达。综合模式、逐项覆盖和解压重验见[验收示例](evidence.zh-CN.md)。
+
+以下命令在技能目录运行，使用完整 JDK 11+。可用 `--java` 或 `DIGITAL_JAVA` 指定路径。
 
 ## 从表格建图
 
@@ -59,4 +61,4 @@ python scripts/digital_project.py verify-suite suite.json --cache .digital-cache
 python scripts/digital_project.py verify-suite suite.json --cache .digital-cache --full --jar Digital.jar
 ```
 
-清单路径相对于清单目录。每项执行原生模型预检和一个文本向量表或周期测试。一项失败后仍运行其余项目。结果显示实际运行、复用和失败数。复用依据包括测试、主图、实际依赖及可解析资源、同名文件候选、验证器和 Java/Digital 运行时。使用外部 HDL、安装库、内嵌测试程序或无法完整跟踪的元件时，该项每次重验。缓存用于本地重复验证，`--full` 强制重跑。
+清单路径相对于清单目录。每项执行原生模型预检，再按清单验证向量、周期、行为表或指定的内嵌测试。一项失败后仍运行其余项目。结果显示实际运行、复用和失败数。复用依据包括测试、主图、实际依赖及可解析资源、同名文件候选、验证器和 Java/Digital 运行时。使用外部 HDL、安装库、内嵌测试程序或无法完整跟踪的元件时，该项每次重验。缓存用于本地重复验证，`--full` 强制重跑。

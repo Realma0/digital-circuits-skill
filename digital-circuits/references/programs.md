@@ -1,5 +1,7 @@
 # Programs, starter templates and delivery
 
+For scanned diagrams on otherwise sparse pages, `--ocr sparse` retains existing text and adds OCR below 60 alphanumeric characters. Inspect the page image where symbols carry meaning. [Review candidates](evidence.md) keep references to the source.
+
 The examples assume `digital_project.py` is the script in the skill's `scripts` directory and you run from the project directory. Replace example paths and labels with those in your design.
 
 ## Assemble and test a program

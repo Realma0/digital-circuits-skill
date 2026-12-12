@@ -6,6 +6,10 @@
 
 ## What it does
 
+In **0.8.0**, `verify` reports which tests ran and which outputs were checked. Use `--test-source both` to run embedded and external tests together. Use `--require-all-outputs` with a literal table to catch a missing carry or borrow assertion. The [half-adder walkthrough](digital-circuits/references/evidence.md) shows how to reproduce a missed fault, trace an output through subcircuits and rerun checks on an extracted ZIP.
+
+The new `doctor`, `explain`, `mutation-test` and `timing` commands are also available through MCP. The timing tool records Digital microsteps and exports VCD waveforms. These events have no physical delay calibration.
+
 Build circuits from binary truth tables and state machines, find replayable differences, check the rendered SVG and reuse passing per-sheet checks. See [examples and scope](digital-circuits/references/behavior.md).
 
 - Reads PPTX, DOCX and PDF specifications with page or slide context and optional PDF OCR. Compares expected ports and test headers with an existing circuit before routing.
@@ -57,7 +61,7 @@ python digital-circuits/scripts/digital_project.py verify path/to/main.dig \
   --jar path/to/Digital.jar --no-tunnels --svg circuit.svg
 ```
 
-Digital v0.31 is the reference version. Native pin and net inspection uses JDK 11+ source-file mode or Java 8 Nashorn. Peripheral scenarios need a full JDK 11+. See [specifications and test tables](digital-circuits/references/requirements.md), [packaging and peripheral scenarios](digital-circuits/references/projects.md), and the [routing workflow](digital-circuits/references/workflow.md).
+Digital v0.31 is the reference version. Native pin and net inspection uses JDK 11+ or Java 8 Nashorn. Peripheral scenarios need a full JDK 11+. See [specifications and test tables](digital-circuits/references/requirements.md), [packaging and peripheral scenarios](digital-circuits/references/projects.md), and the [routing workflow](digital-circuits/references/workflow.md).
 
 ## Optional MCP tools
 
@@ -71,6 +75,8 @@ python digital-circuits/scripts/mcp_server.py --root /path/to/project --jar /pat
 See the [MCP setup example](digital-circuits/references/workflow.md#optional-mcp-server) for host configuration.
 
 ## Validation
+
+Run `python digital-circuits/scripts/selftest.py` for offline checks. Add `--exhaustive` to cover every Boolean function with one to four inputs. With a full JDK 11+, add `--jar path/to/Digital.jar` to run native examples and check that deliberately faulty designs are rejected.
 
 The included scripts rebuilt the ordinary-wire version of a CPU lab with seven subcircuits, verified 236 planned pin connections, and passed all 14 Digital tests. The same workflow was used on a keyboard-to-display lab, with an additional headless harness that checked all 95 printable ASCII glyphs and compared the 128×8 framebuffer pixel by pixel.
 
